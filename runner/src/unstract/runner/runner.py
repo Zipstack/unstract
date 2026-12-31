@@ -284,11 +284,12 @@ class UnstractRunner:
             "LOG_LEVEL": os.getenv(Env.LOG_LEVEL, "INFO"),
             # Log transport (UN-3755). The sidecar is a LogPublisher producer
             # (log_processor.py:165), so it must agree with every other publisher or
-            # its tool logs go to RabbitMQ while the rest go to Redis — and with the
-            # Celery log consumer scaled to zero, those logs are simply lost. This
-            # dict is an allowlist, not inherited env, so omitting it fails silently.
+            # its tool logs go to a different transport from the rest — one the log
+            # consumer does not drain, so those logs are simply lost. This dict is an
+            # allowlist, not inherited env, so omitting it fails silently. The
+            # default matches unstract.core.pubsub_helper's.
             # Needs no new credentials: REDIS_* is already passed above.
-            Env.LOG_TRANSPORT: os.getenv(Env.LOG_TRANSPORT, "celery"),
+            Env.LOG_TRANSPORT: os.getenv(Env.LOG_TRANSPORT, "redis"),
             Env.LOG_STREAM_QUEUE_NAME: os.getenv(
                 Env.LOG_STREAM_QUEUE_NAME, "log_stream_queue"
             ),

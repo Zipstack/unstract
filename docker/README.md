@@ -52,10 +52,10 @@ This can be useful during development to:
 ## Published ports are local-only
 
 The main compose files publish every service port on `127.0.0.1` only, so the
-backend, database, Redis, MinIO's API and console ports, RabbitMQ, the Traefik
-dashboard and the debugger ports can be reached from this machine but not from
-the network. Containers reach each other by service name on `unstract-network`,
-so this binding does not affect them.
+backend, database, Redis, MinIO's API and console ports, the Traefik dashboard
+and the debugger ports can be reached from this machine but not from the network.
+Containers reach each other by service name on `unstract-network`, so this
+binding does not affect them.
 
 On Linux this holds from Docker Engine 28.0. Older engines let another host on
 the same local network reach ports published on `127.0.0.1` (fixed in 28.0.0,

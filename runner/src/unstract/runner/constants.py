@@ -72,6 +72,6 @@ class Env:
     # that calls LogPublisher.publish for tool logs
     # (tool_sidecar/log_processor.py:165), and the sidecar's environment is a
     # hand-picked allowlist rather than an inherited one — so anything absent here is
-    # silently absent there, and it falls back to publishing on Celery/RabbitMQ.
+    # silently absent there, and the sidecar uses LogPublisher's default instead.
     LOG_TRANSPORT = "LOG_TRANSPORT"
     LOG_STREAM_QUEUE_NAME = "LOG_STREAM_QUEUE_NAME"

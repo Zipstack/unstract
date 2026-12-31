@@ -12,7 +12,7 @@ The workers run every asynchronous job: API deployment and ETL/Task executions, 
 
 ### Transport
 
-Tasks travel over **PostgreSQL**, not a message broker. A producer inserts a row into `pg_queue_message`, and a `pg-queue-consumer` process claims it with `SELECT ... FOR UPDATE SKIP LOCKED`. PG is the only task transport. Execution logs go through a Redis list instead when `LOG_TRANSPORT=redis`, which the compose stack sets on the backend, the runner and every worker service except `worker-sandbox`.
+Tasks travel over **PostgreSQL**, not a message broker. A producer inserts a row into `pg_queue_message`, and a `pg-queue-consumer` process claims it with `SELECT ... FOR UPDATE SKIP LOCKED`. PG is the only task transport. Execution logs go through a Redis list instead (`LOG_TRANSPORT=redis`, the default).
 
 See [`queue_backend/pg_queue/README.md`](queue_backend/pg_queue/README.md) for the queue terminology and every `WORKER_PG_QUEUE_*` variable.
 
@@ -59,7 +59,7 @@ Then set `DJANGO_APP_BACKEND_URL` for your setup:
 - Backend on host, workers in Docker: `http://172.17.0.1:8000` (Linux) or `http://host.docker.internal:8000` (Mac/Windows)
 - Everything local: `http://localhost:8000`, and apply the "Local Development Overrides" block in `sample.env` (localhost hosts for the internal API, database, Redis and the other services)
 
-Also set `LOG_TRANSPORT=redis`. The code default is `celery`, which publishes execution logs through the `CELERY_BROKER_*` settings instead of Redis.
+Execution logs go to Redis by default. `LOG_TRANSPORT=celery` publishes them through the `CELERY_BROKER_*` settings instead.
 
 ### 3. Run Workers
 

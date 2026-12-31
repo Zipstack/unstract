@@ -115,11 +115,7 @@ declare -rA PG_QUEUE_MEMBERS=(
     ["$PG_ROLE_IDE_CALLBACK"]=1
     ["$PG_ROLE_SANDBOX"]=1
 )
-# The Celery transport set: every worker EXCEPT the PG-queue members — the
-# *complement* of the 'pg-queue' set, so the two transports' logs can be tailed
-# separately (-L celery vs -L pg-queue). Since 9f, 'celery' is BOTH a -L tail
-# alias AND a run alias (WORKERS maps it to "all" → run_all_workers), symmetric
-# with 'pg'; 'all' remains its synonym. Either way it omits the opt-in PG workers.
+# Log-tail alias for non-PG workers started by hand (-L celery).
 readonly CELERY_SET="celery"
 
 # Available workers
@@ -168,11 +164,6 @@ declare -A WORKERS=(
     # Set: launch the whole PG-queue group (consumer + reaper) in one shot
     ["$PG_QUEUE_SET"]="$PG_QUEUE_SET"
     ["pg"]="$PG_QUEUE_SET"
-    ["all"]="all"
-    # 'celery' is a run alias for the Celery set (== 'all', which excludes the PG
-    # workers) — symmetric with 'pg'. Maps to "all" so it dispatches to
-    # run_all_workers and list_core_worker_dirs skips it (not a phantom dir).
-    ["$CELERY_SET"]="all"
 )
 
 # Pluggable workers will be auto-discovered at runtime
@@ -243,10 +234,10 @@ for _p in "${WORKER_HEALTH_PORTS[@]}"; do
 done
 unset _p
 
-# Opt-in workers: experimental and NOT part of the default "all" fleet, so
-# they're started only on explicit request. Status shows them only when they
-# are actually running, so a deliberate non-start isn't reported as a STOPPED
-# failure (they'd otherwise show STOPPED after every `all`).
+# Workers that status shows only while they run, so a deliberate non-start isn't
+# reported as a STOPPED failure: the generic consumer and the Celery sandbox
+# start only on explicit request, and the reaper starts with the 'pg' set or on
+# its own.
 declare -A OPTIN_WORKERS=(
     ["$PG_QUEUE_CONSUMER_TYPE"]=1
     ["$PG_QUEUE_REAPER_TYPE"]=1
@@ -254,7 +245,7 @@ declare -A OPTIN_WORKERS=(
     # works) but deliberately not in core_workers, because the shipped role is
     # the PG consumer `pg-sandbox` and nothing launches the Celery form -- see
     # workers/sample.env. Without this entry `--status` reported it STOPPED
-    # after every `all`, which is exactly what this map exists to prevent.
+    # on every status check, which is exactly what this map exists to prevent.
     ["$SANDBOX_WORKER_TYPE"]=1
 )
 
@@ -263,7 +254,8 @@ usage() {
     cat << EOF
 Usage: $0 [OPTIONS] WORKER_TYPE
 
-Run Unstract Celery workers with proper environment configuration.
+Run Unstract workers with proper environment configuration. Tasks travel over
+PostgreSQL queues; 'pg' starts every PG-queue role plus the reaper.
 
 WORKER_TYPE:
     api, api-deployment    Run API deployment worker
@@ -276,19 +268,18 @@ WORKER_TYPE:
     executor              Run executor worker (extraction execution tasks)
     ide-callback          Run IDE callback worker (Prompt Studio post-execution callbacks)
     sandbox               Run codegen sandbox worker (sandboxed code execution; scrubbed-env subprocess)
-    pg-queue-consumer     Run a generic PG-queue poll-loop consumer (env-configured; opt-in)
+    pg-queue-consumer     Run a generic PG-queue poll-loop consumer (env-configured)
     pg-orchestrator-api   Run the PG orchestrator consumer for API execs (celery_api_deployments)
     pg-orchestrator-general Run the PG orchestrator consumer for ETL/general execs (celery)
     pg-fileproc           Run the PG fan-out consumer (file_processing + api_file_processing)
     pg-callback           Run the PG callback consumer (file_processing_callback + api_file_processing_callback)
     pg-scheduler          Run the PG scheduler consumer (runs execute_pipeline_task fired by the orchestrator)
-    reaper, pg-queue-reaper Run PG-queue reaper (leader-elected recovery; opt-in)
-    pg, pg-queue          Run the whole PG-queue set (the 4 pipeline roles + reaper) together
-    all, celery           Run the Celery worker set (all Celery workers; excludes the PG set)
+    reaper, pg-queue-reaper Run PG-queue reaper (leader-elected recovery)
+    pg, pg-queue          Run every PG-queue role (PG_CONSUMER_ROLES) + the reaper, in the background
 
 Note: Pluggable workers in pluggable_worker/ directory are automatically discovered and can be run by name.
-Note: 'all' (alias 'celery') is the Celery worker set; 'pg' ('pg-queue') is the PG-queue set. They are
-      independent — pass both (e.g. `-d all pg`) for a dual-transport (strangler-fig) setup.
+Note: The Celery worker types above (api, general, file, ...) need a Celery broker, which the
+      platform no longer ships; use the pg-* roles or 'pg'.
 Note: pg-queue-consumer overrides: WORKER_PG_QUEUE_CONSUMER_WORKER_TYPE (source worker whose
       tasks to load, default notification), WORKER_PG_QUEUE_CONSUMER_QUEUE (queue to poll),
       and WORKER_PG_QUEUE_CONSUMER_HEALTH_PORT (liveness server port, default 8090).
@@ -308,12 +299,13 @@ OPTIONS:
     -n, --hostname NAME   Set custom worker hostname/name
     -k, --kill            Kill running workers and exit
     -r, --restart         Kill matching worker(s) then relaunch (with WORKER_TYPE,
-                          restarts only that worker; without it, restarts all)
+                          restarts only that worker; without it, kills all and starts 'pg')
     -s, --status          Show status of running workers
     -L, --logs [WORKER]   Live-tail worker log files (all if WORKER omitted).
-                          WORKER may also be a set: 'celery' (all but the
-                          PG-queue members) or 'pg-queue' (consumer + reaper).
-    -C, --clear-logs      Delete worker .log files created by -d / 'all' runs
+                          WORKER may also be the set 'pg' (every PG-queue
+                          role + the reaper), or 'celery' (every worker except
+                          the PG-queue members, for hand-started Celery workers).
+    -C, --clear-logs      Delete worker .log files created by -d / 'pg' runs
     -h, --help            Show this help message
 
 EXAMPLES:
@@ -326,11 +318,11 @@ EXAMPLES:
     # Run file processing worker in background
     $0 -d file
 
-    # Start BOTH transports in one shot (Celery set + PG set) — use -d so neither blocks
-    $0 -d all pg
+    # Start every PG-queue role + the reaper (always in the background)
+    $0 pg
 
     # Run with custom environment file
-    $0 -e production.env all
+    $0 -e production.env pg
 
     # Run with custom concurrency
     $0 -c 4 general
@@ -352,11 +344,8 @@ EXAMPLES:
     # Live-tail all worker logs
     $0 -L
 
-    # Tail just the Celery set's logs (excludes the PG-queue workers)
-    $0 -L celery
-
-    # Tail just the PG-queue set's logs (consumer + reaper)
-    $0 -L pg-queue
+    # Tail the PG-queue set's logs (every role + the reaper)
+    $0 -L pg
 
     # Tail just one worker's log
     $0 -L general
@@ -364,8 +353,8 @@ EXAMPLES:
     # Wipe out old log files
     $0 -C
 
-    # Restart all workers
-    $0 -r -P prefork
+    # Restart all workers (relaunches the 'pg' set)
+    $0 -r
 
     # Restart just one worker
     $0 -r general -l DEBUG
@@ -375,8 +364,8 @@ ENVIRONMENT:
     Required variables:
     - INTERNAL_SERVICE_API_KEY
     - INTERNAL_API_BASE_URL
-    - CELERY_BROKER_BASE_URL (not needed when LOG_TRANSPORT=redis and only PG-queue
-      workers are started)
+    - CELERY_BROKER_BASE_URL, unless LOG_TRANSPORT=redis (the default) and only
+      PG-queue workers are started
     - DB_HOST, DB_USER, DB_PASSWORD, DB_NAME (for PostgreSQL result backend)
 
     Plugin availability is detected dynamically via plugin registry.
@@ -496,10 +485,10 @@ validate_env() {
     )
 
     # The broker is needed by every Celery worker, and by every worker while logs
-    # are published over Celery (LOG_TRANSPORT other than "redis", the default).
-    # Skip it only when logs go over Redis and every requested worker is a
-    # PG-queue member (or the PG-queue set itself).
-    local log_transport="${LOG_TRANSPORT-celery}"
+    # are published over Celery (LOG_TRANSPORT other than "redis"). Redis is the
+    # default, matching unstract.core.pubsub_helper. Skip the broker when logs go
+    # over Redis and every requested worker is a PG-queue member (or the set).
+    local log_transport="${LOG_TRANSPORT-redis}"
     log_transport="${log_transport,,}"
     log_transport="${log_transport#"${log_transport%%[![:space:]]*}"}"
     log_transport="${log_transport%"${log_transport##*[![:space:]]}"}"
@@ -590,14 +579,14 @@ get_worker_pids_oneline() {
 }
 
 # Function to resolve canonical worker dir names from the WORKERS map
-# (skips aliases and "all"). Includes discovered pluggable workers.
+# (skips aliases and the set). Includes discovered pluggable workers.
 list_core_worker_dirs() {
     local seen=""
     for key in "${!WORKERS[@]}"; do
         local value="${WORKERS[$key]}"
-        # Skip set aliases ("all", "pg-queue") — they're groups, not real worker
-        # dirs/processes, so status must not list them as phantom STOPPED workers.
-        if [[ "$value" == "all" || "$value" == "$PG_QUEUE_SET" ]]; then
+        # Skip the set alias ("pg-queue") — a group, not a real worker
+        # dir/process, so status must not list it as a phantom STOPPED worker.
+        if [[ "$value" == "$PG_QUEUE_SET" ]]; then
             continue
         fi
         if [[ "$seen" == *" $value "* ]]; then
@@ -657,7 +646,7 @@ tail_logs() {
     else
         # Resolve alias (e.g. "api" → "api-deployment") via WORKERS / PLUGGABLE_WORKERS
         local canonical="${WORKERS[$requested]:-${PLUGGABLE_WORKERS[$requested]:-}}"
-        if [[ -z "$canonical" || "$canonical" == "all" ]]; then
+        if [[ -z "$canonical" ]]; then
             print_status $RED "Error: Unknown worker type for logs: $requested"
             print_status $BLUE "Tip: omit the worker type to tail all logs"
             exit 1
@@ -682,7 +671,7 @@ tail_logs() {
     fi
 
     if [[ ${#log_files[@]} -eq 0 ]]; then
-        print_status $YELLOW "No log files found. Workers must be started in detached mode (-d or 'all') for logs to be written to files."
+        print_status $YELLOW "No log files found. Workers must be started in detached mode (-d or 'pg') for logs to be written to files."
         exit 0
     fi
 
@@ -696,7 +685,12 @@ tail_logs() {
 # Function to delete worker log files (-C|--clear-logs)
 clear_logs() {
     local count=0
-    for d in $(list_core_worker_dirs) $(list_pluggable_worker_dirs); do
+    # The PG roles too: 'pg' starts some (pg-ide-callback, pg-notification) that
+    # the WORKERS map behind list_core_worker_dirs does not list.
+    local seen=" "
+    for d in $(list_core_worker_dirs) $(list_pluggable_worker_dirs) "${!PG_CONSUMER_ROLES[@]}" "$PG_QUEUE_REAPER_TYPE"; do
+        [[ "$seen" == *" $d "* ]] && continue
+        seen="$seen$d "
         local f
         f=$(resolve_log_file "$d")
         if [[ -n "$f" ]]; then
@@ -767,7 +761,7 @@ show_status() {
     print_status $BLUE "Worker Status:"
     echo "=============="
 
-    # Derive list from WORKERS (skips aliases & "all") so adding a new
+    # Derive list from WORKERS (skips aliases and the set) so adding a new
     # worker in one place keeps status in sync. Pluggable workers included.
     local workers_to_check
     workers_to_check="$(list_core_worker_dirs) $(list_pluggable_worker_dirs)"
@@ -776,8 +770,8 @@ show_status() {
         local pids
         pids=$(get_worker_pids_oneline "$worker")
 
-        # Opt-in workers aren't part of `all`; only surface them when running
-        # so an intentional non-start doesn't read as a STOPPED failure.
+        # OPTIN_WORKERS only surface when running, so an intentional
+        # non-start doesn't read as a STOPPED failure.
         if [[ -z "$pids" && -n "${OPTIN_WORKERS[$worker]:-}" ]]; then
             continue
         fi
@@ -1037,9 +1031,7 @@ run_worker() {
         # / bad-config faults (sub-second), NOT a connectivity check: a worker
         # that dies slowly (e.g. a broker connect timing out after >1s) still
         # passes here and surfaces later via its health port / --status. Run all
-        # detached workers share it — an immediate crash can hit any worker type;
-        # in `all` the subshells are backgrounded, so this 1s overlaps the
-        # inter-launch sleep rather than serializing.
+        # detached workers share it — an immediate crash can hit any worker type.
         sleep 1
         if ! kill -0 "$pid" 2>/dev/null; then
             print_status $RED "$worker_type worker failed to start (PID $pid exited) — last log lines:"
@@ -1054,65 +1046,9 @@ run_worker() {
     fi
 }
 
-# Function to run all workers
-run_all_workers() {
-    local detach=$1
-    local log_level=$2
-    local concurrency=$3
-    local pool_type=$4
-
-    print_status $GREEN "Starting all workers..."
-
-    # Define core workers
-    local core_workers="api-deployment general file_processing callback log_consumer notification scheduler executor ide_callback"
-
-    # Add discovered pluggable workers
-    if [[ ${#PLUGGABLE_WORKERS[@]} -gt 0 ]]; then
-        print_status $BLUE "Including pluggable workers in 'all' mode"
-
-        # Get unique pluggable worker names (skip aliases)
-        local pluggable_list=""
-        for key in "${!PLUGGABLE_WORKERS[@]}"; do
-            local value="${PLUGGABLE_WORKERS[$key]}"
-            # Only add if it's the canonical name (not an alias)
-            if [[ "$key" == "$value" ]]; then
-                pluggable_list="$pluggable_list $value"
-            fi
-        done
-
-        core_workers="$core_workers$pluggable_list"
-    fi
-
-    # Always run all workers in background when using "all"
-    for worker in $core_workers; do
-        print_status $BLUE "Starting $worker worker in background..."
-
-        # Run each worker in background
-        (
-            run_worker "$worker" "true" "$log_level" "$concurrency" "" "" "$pool_type" ""
-        ) &
-
-        sleep 2  # Give each worker time to start
-    done
-
-    if [[ "$detach" != "true" ]]; then
-        print_status $GREEN "All workers started. Press Ctrl+C to stop all workers."
-        print_status $BLUE "Worker status:"
-        sleep 3
-        show_status
-
-        # Wait for any background job to finish (they won't unless killed)
-        wait
-    else
-        print_status $GREEN "All workers started in background"
-        show_status
-    fi
-}
-
-# Function to run the PG-queue worker set (the 4 pipeline roles + reaper) together.
-# A set is multiple processes, so — like 'all' — it ALWAYS runs detached
-# (it ignores -d/--detach; there's no foreground form). The PG-queue counterpart
-# to 'all' (the Celery set): run both for a dual-transport (strangler-fig) setup.
+# Function to run the PG-queue worker set (every PG_CONSUMER_ROLES role + reaper).
+# A set is multiple processes, so it ALWAYS runs detached (it ignores
+# -d/--detach; there's no foreground form).
 # The reaper is a leader-elected singleton, so running it on several hosts is
 # safe (only one wins the lease). Returns non-zero if any member dies on start —
 # the reaper has no health port yet, so this launch check is the only
@@ -1173,9 +1109,9 @@ SHOW_STATUS=false
 LOGS_MODE=false
 CLEAR_LOGS_MODE=false
 RESTART_MODE=false
-# Multiple positional worker types may be given (e.g. `all pg` to start both the
-# Celery and PG sets in one shot). WORKER_TYPE stays the first for the
-# single-target paths (-r/validation); the launch path loops WORKER_TYPES.
+# Multiple positional worker types may be given (e.g. `-d pg-fileproc
+# pg-callback`). WORKER_TYPE stays the first for the single-target paths
+# (-r/validation); the launch path loops WORKER_TYPES.
 WORKER_TYPES=()
 
 while [[ $# -gt 0 ]]; do
@@ -1276,10 +1212,17 @@ if [[ "$CLEAR_LOGS_MODE" == "true" ]]; then
     exit 0
 fi
 
+# Ahead of the restart branch, so `-r all` gets this message too.
+for wt in "${WORKER_TYPES[@]}"; do
+    if [[ "$wt" == "all" || "$wt" == "$CELERY_SET" ]]; then
+        print_status $RED "Error: the '$wt' Celery worker set was removed with the RabbitMQ broker; use 'pg' to start every PG-queue role + the reaper"
+        exit 1
+    fi
+done
+
 # Restart = kill matching + fall through to the normal launch path.
-# - If WORKER_TYPE is set (and not "all"), kill only that worker.
-# - Otherwise kill everything; the launch path will treat the unset
-#   WORKER_TYPE as "all" once we set it below.
+# - If WORKER_TYPE is set, kill only that worker.
+# - Otherwise kill everything and relaunch the PG-queue set.
 if [[ "$RESTART_MODE" == "true" ]]; then
     discover_pluggable_workers
     if [[ "${WORKERS[$WORKER_TYPE]:-}" == "$PG_QUEUE_SET" ]]; then
@@ -1300,8 +1243,7 @@ if [[ "$RESTART_MODE" == "true" ]]; then
             print_status $RED "Cannot restart PG-queue set: a member survived SIGKILL; aborting to avoid duplicate processes"
             exit 1
         fi
-    elif [[ -n "$WORKER_TYPE" && "$WORKER_TYPE" != "all" && "${WORKERS[$WORKER_TYPE]:-}" != "all" ]]; then
-        # ('celery' maps to "all" → falls through to the restart-all branch below.)
+    elif [[ -n "$WORKER_TYPE" ]]; then
         restart_target_dir="${WORKERS[$WORKER_TYPE]:-${PLUGGABLE_WORKERS[$WORKER_TYPE]:-}}"
         if [[ -z "$restart_target_dir" ]]; then
             print_status $RED "Error: Unknown worker type for restart: $WORKER_TYPE"
@@ -1310,12 +1252,23 @@ if [[ "$RESTART_MODE" == "true" ]]; then
         print_status $BLUE "Restarting $restart_target_dir..."
         kill_one_worker "$restart_target_dir"
     else
-        kill_workers
-        WORKER_TYPE="all"
+        # kill_workers walks the WORKERS map, which lacks some PG roles
+        # (pg-ide-callback, pg-notification), so also kill every member the 'pg'
+        # set launches; a survivor plus the relaunch would double-poll Postgres.
+        restart_failed=0
+        kill_workers || restart_failed=1
+        for pg_member in "${!PG_CONSUMER_ROLES[@]}" "$PG_QUEUE_REAPER_TYPE"; do
+            kill_one_worker "$pg_member" || restart_failed=1
+        done
+        if [[ $restart_failed -ne 0 ]]; then
+            print_status $RED "Cannot restart: a worker survived SIGKILL; aborting to avoid duplicate processes"
+            exit 1
+        fi
+        WORKER_TYPE="pg"
     fi
 fi
 
-# A worker type is required. (restart-all set WORKER_TYPE=all without a positional
+# A worker type is required. (restart-all set WORKER_TYPE=pg without a positional
 # → seed WORKER_TYPES from it so the launch loop below has a target.)
 if [[ ${#WORKER_TYPES[@]} -eq 0 ]]; then
     if [[ -n "$WORKER_TYPE" ]]; then
@@ -1359,18 +1312,15 @@ validate_env
 # Add PYTHONPATH for imports
 export PYTHONPATH="$WORKERS_DIR:${PYTHONPATH:-}"
 
-# Multi-type launches (e.g. `all pg`) must be detached: a non-detached set
-# (run_all_workers) `wait`s on its background jobs and would block any later type.
+# Multi-type launches must be detached: a foreground worker would block any
+# later type.
 if [[ ${#WORKER_TYPES[@]} -gt 1 && "$DETACH" != "true" ]]; then
-    print_status $YELLOW "Multiple worker types given without -d/--detach: a foreground set will block the rest. Re-run with -d to start them all."
+    print_status $YELLOW "Multiple worker types given without -d/--detach: a foreground worker will block the rest. Re-run with -d to start them all."
 fi
 
 # Run each requested worker / set in turn.
 for wt in "${WORKER_TYPES[@]}"; do
-    if [[ "${WORKERS[$wt]:-}" == "all" ]]; then
-        # 'all' and its synonym 'celery' (the Celery set, excludes PG workers).
-        run_all_workers "$DETACH" "$LOG_LEVEL" "$CONCURRENCY" "$POOL_TYPE"
-    elif [[ "${WORKERS[$wt]:-}" == "$PG_QUEUE_SET" ]]; then
+    if [[ "${WORKERS[$wt]:-}" == "$PG_QUEUE_SET" ]]; then
         # The PG-queue set (pipeline roles + reaper). Always backgrounded (multiple
         # procs). Propagate a member start-failure to the script exit code — the
         # reaper has no health port, so this is the only programmatic startup signal.

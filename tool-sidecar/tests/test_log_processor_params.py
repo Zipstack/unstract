@@ -1,8 +1,8 @@
 """The sidecar's startup check must only demand what its log transport uses.
 
 The Celery broker is needed only when logs are published over AMQP. On the Redis
-transport a deployment with no broker at all must still start the sidecar, while the
-Celery transport (the default) keeps failing fast on a missing broker as before.
+transport (the default) a deployment with no broker at all must still start the
+sidecar, while the Celery transport keeps failing fast on a missing broker as before.
 """
 
 from __future__ import annotations
@@ -52,13 +52,14 @@ def _set_env(monkeypatch, transport: str | None, broker: bool) -> None:
         monkeypatch.setenv("LOG_TRANSPORT", transport)
 
 
-def test_redis_transport_starts_without_a_broker(monkeypatch, processor):
-    _set_env(monkeypatch, transport="redis", broker=False)
+@pytest.mark.parametrize("transport", ["redis", None])
+def test_redis_transport_starts_without_a_broker(monkeypatch, processor, transport):
+    _set_env(monkeypatch, transport=transport, broker=False)
     log_processor.main()
     processor.return_value.monitor_logs.assert_called_once()
 
 
-@pytest.mark.parametrize("transport", ["celery", None])
+@pytest.mark.parametrize("transport", ["celery"])
 @pytest.mark.parametrize("missing", list(_BROKER_ENV))
 def test_celery_transport_still_requires_each_broker_setting(
     monkeypatch, processor, transport, missing

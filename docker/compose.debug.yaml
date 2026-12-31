@@ -75,8 +75,8 @@ services:
     entrypoint: ["bash", "-c"]
     # Wrap the PG consumer, NOT `celery -A worker worker` (UN-4046). This
     # override REPLACES the base file's command, so a Celery invocation here
-    # turns the service into a RabbitMQ worker while the backend enqueues to
-    # Postgres — the debug stack then accepts work and runs none of it.
+    # turns the service into a Celery worker with no broker while the backend
+    # enqueues to Postgres — the debug stack then accepts work and runs none of it.
     #
     # Queue set and worker type are deliberately NOT repeated: the module reads
     # WORKER_PG_QUEUE_CONSUMER_QUEUE / _WORKER_TYPE from the base file's
@@ -92,8 +92,8 @@ services:
     entrypoint: ["bash", "-c"]
     # Wrap the PG consumer, NOT `celery -A worker worker` (UN-4046). This
     # override REPLACES the base file's command, so a Celery invocation here
-    # turns the service into a RabbitMQ worker while the backend enqueues to
-    # Postgres — the debug stack then accepts work and runs none of it.
+    # turns the service into a Celery worker with no broker while the backend
+    # enqueues to Postgres — the debug stack then accepts work and runs none of it.
     #
     # Queue set and worker type are deliberately NOT repeated: the module reads
     # WORKER_PG_QUEUE_CONSUMER_QUEUE / _WORKER_TYPE from the base file's
@@ -109,8 +109,8 @@ services:
     entrypoint: ["bash", "-c"]
     # Wrap the PG consumer, NOT `celery -A worker worker` (UN-4046). This
     # override REPLACES the base file's command, so a Celery invocation here
-    # turns the service into a RabbitMQ worker while the backend enqueues to
-    # Postgres — the debug stack then accepts work and runs none of it.
+    # turns the service into a Celery worker with no broker while the backend
+    # enqueues to Postgres — the debug stack then accepts work and runs none of it.
     #
     # Queue set and worker type are deliberately NOT repeated: the module reads
     # WORKER_PG_QUEUE_CONSUMER_QUEUE / _WORKER_TYPE from the base file's
@@ -126,8 +126,8 @@ services:
     entrypoint: ["bash", "-c"]
     # Wrap the PG consumer, NOT `celery -A worker worker` (UN-4046). This
     # override REPLACES the base file's command, so a Celery invocation here
-    # turns the service into a RabbitMQ worker while the backend enqueues to
-    # Postgres — the debug stack then accepts work and runs none of it.
+    # turns the service into a Celery worker with no broker while the backend
+    # enqueues to Postgres — the debug stack then accepts work and runs none of it.
     #
     # Queue set and worker type are deliberately NOT repeated: the module reads
     # WORKER_PG_QUEUE_CONSUMER_QUEUE / _WORKER_TYPE from the base file's
@@ -143,8 +143,8 @@ services:
     entrypoint: ["bash", "-c"]
     # Wrap the PG consumer, NOT `celery -A worker worker` (UN-4046). This
     # override REPLACES the base file's command, so a Celery invocation here
-    # turns the service into a RabbitMQ worker while the backend enqueues to
-    # Postgres — the debug stack then accepts work and runs none of it.
+    # turns the service into a Celery worker with no broker while the backend
+    # enqueues to Postgres — the debug stack then accepts work and runs none of it.
     #
     # Queue set and worker type are deliberately NOT repeated: the module reads
     # WORKER_PG_QUEUE_CONSUMER_QUEUE / _WORKER_TYPE from the base file's
@@ -160,8 +160,8 @@ services:
     entrypoint: ["bash", "-c"]
     # Wrap the PG consumer, NOT `celery -A worker worker` (UN-4046). This
     # override REPLACES the base file's command, so a Celery invocation here
-    # turns the service into a RabbitMQ worker while the backend enqueues to
-    # Postgres — the debug stack then accepts work and runs none of it.
+    # turns the service into a Celery worker with no broker while the backend
+    # enqueues to Postgres — the debug stack then accepts work and runs none of it.
     #
     # Queue set and worker type are deliberately NOT repeated: the module reads
     # WORKER_PG_QUEUE_CONSUMER_QUEUE / _WORKER_TYPE from the base file's
@@ -177,8 +177,8 @@ services:
     entrypoint: ["bash", "-c"]
     # Wrap the PG consumer, NOT `celery -A worker worker` (UN-4046). This
     # override REPLACES the base file's command, so a Celery invocation here
-    # turns the service into a RabbitMQ worker while the backend enqueues to
-    # Postgres — the debug stack then accepts work and runs none of it.
+    # turns the service into a Celery worker with no broker while the backend
+    # enqueues to Postgres — the debug stack then accepts work and runs none of it.
     #
     # Queue set and worker type are deliberately NOT repeated: the module reads
     # WORKER_PG_QUEUE_CONSUMER_QUEUE / _WORKER_TYPE from the base file's

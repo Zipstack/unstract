@@ -36,24 +36,23 @@ def _missing(env: dict[str, str]) -> list[str]:
 
 
 class TestRequiredSettings:
-    def test_redis_transport_without_a_broker_requires_nothing(self):
-        env = {"LOG_TRANSPORT": "redis"}
+    @pytest.mark.parametrize("transport", [None, "redis"])
+    def test_redis_transport_without_a_broker_requires_nothing(self, transport):
+        env = {} if transport is None else {"LOG_TRANSPORT": transport}
         assert required_broker_settings(env) == ()
         assert build_broker_url(None, None, None) == ""
 
-    @pytest.mark.parametrize("transport", [None, "celery", "", "rabbit"])
+    @pytest.mark.parametrize("transport", ["celery", "", "rabbit"])
     def test_celery_transport_without_a_broker_reports_all_three(self, transport):
-        env = {} if transport is None else {"LOG_TRANSPORT": transport}
-        assert _missing(env) == list(_ALL)
+        assert _missing({"LOG_TRANSPORT": transport}) == list(_ALL)
 
     @pytest.mark.parametrize("transport", ["redis", " Redis ", "celery"])
     def test_a_full_broker_config_reports_nothing(self, transport):
         assert _missing({**_FULL, "LOG_TRANSPORT": transport}) == []
 
-    @pytest.mark.parametrize("transport", [None, "celery"])
     @pytest.mark.parametrize("dropped", [CELERY_BROKER_USER, CELERY_BROKER_PASS])
-    def test_celery_transport_reports_a_missing_credential(self, transport, dropped):
-        env = dict(_FULL) if transport is None else {**_FULL, "LOG_TRANSPORT": transport}
+    def test_celery_transport_reports_a_missing_credential(self, dropped):
+        env = {**_FULL, "LOG_TRANSPORT": "celery"}
         del env[dropped]
         assert _missing(env) == [dropped]
 
@@ -134,15 +133,15 @@ def _reported_missing(result: subprocess.CompletedProcess) -> str:
 class TestSettingsWiring:
     """Exercise the shipping settings module, not just the helper it calls."""
 
-    @pytest.mark.parametrize("transport", [None, "celery"])
-    def test_celery_transport_without_a_broker_fails_at_import(self, transport):
-        overrides = {} if transport is None else {"LOG_TRANSPORT": transport}
-        missing = _reported_missing(_import_settings(overrides))
+    def test_celery_transport_without_a_broker_fails_at_import(self):
+        missing = _reported_missing(_import_settings({"LOG_TRANSPORT": "celery"}))
         for key in _ALL:
             assert key in missing
 
-    def test_redis_transport_without_a_broker_imports(self):
-        result = _import_settings({"LOG_TRANSPORT": "redis"})
+    @pytest.mark.parametrize("transport", [None, "redis"])
+    def test_redis_transport_without_a_broker_imports(self, transport):
+        overrides = {} if transport is None else {"LOG_TRANSPORT": transport}
+        result = _import_settings(overrides)
         assert result.returncode == 0, result.stderr
         assert result.stdout.strip().splitlines()[-1] == "''"
 
@@ -157,7 +156,9 @@ class TestSettingsWiring:
 
     def test_celery_transport_with_a_bare_base_url_fails_at_import(self):
         missing = _reported_missing(
-            _import_settings({CELERY_BROKER_BASE_URL: "amqp://h:5672//"})
+            _import_settings(
+                {"LOG_TRANSPORT": "celery", CELERY_BROKER_BASE_URL: "amqp://h:5672//"}
+            )
         )
         assert CELERY_BROKER_USER in missing
         assert CELERY_BROKER_PASS in missing
