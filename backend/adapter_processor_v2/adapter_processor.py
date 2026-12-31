@@ -7,7 +7,9 @@ from cryptography.fernet import Fernet
 from django.conf import settings
 from django.core.exceptions import ObjectDoesNotExist
 from platform_settings_v2.platform_auth_service import PlatformAuthenticationService
+from rest_framework.exceptions import APIException
 from tenant_account_v2.organization_member_service import OrganizationMemberService
+from utils.connection_failure import describe_connection_failure
 
 from adapter_processor_v2.constants import AdapterKeys, AllowedDomains
 from adapter_processor_v2.deprecated_adapters import (
@@ -30,7 +32,6 @@ from unstract.sdk1.adapters.base import Adapter
 from unstract.sdk1.adapters.x2text.constants import X2TextConstants
 from unstract.sdk1.constants import AdapterTypes
 from unstract.sdk1.embedding import EmbeddingCompat
-from unstract.sdk1.exceptions import SdkError
 from unstract.sdk1.llm import LLM
 
 from .models import AdapterInstance, UserDefaultAdapter
@@ -157,6 +158,7 @@ class AdapterProcessor:
     @staticmethod
     def test_adapter(adapter_id: str, adapter_metadata: dict[str, Any]) -> bool:
         validate_image_output_allowed(adapter_metadata, adapter_id)
+        adapter_name = adapter_metadata.get(AdapterKeys.ADAPTER_NAME)
         try:
             adapter_type = adapter_metadata.get(AdapterKeys.ADAPTER_TYPE)
 
@@ -186,9 +188,14 @@ class AdapterProcessor:
 
                 adapter_instance = adapter_class(adapter_metadata)
                 return adapter_instance.test_connection()
-        except SdkError as e:
+        except APIException:
+            raise
+        except Exception as e:
+            # Not only SdkError: the default handler returns str() of any other.
             raise TestAdapterError(
-                e, adapter_name=adapter_metadata[AdapterKeys.ADAPTER_NAME]
+                e,
+                message=describe_connection_failure(e, f"adapter {adapter_id}"),
+                adapter_name=adapter_name,
             ) from e
 
     @staticmethod

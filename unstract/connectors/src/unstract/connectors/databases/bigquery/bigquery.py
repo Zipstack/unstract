@@ -22,7 +22,7 @@ from unstract.connectors.databases.sql_safety import (
 )
 from unstract.connectors.databases.unstract_db import UnstractDB
 from unstract.connectors.exceptions import ConnectorError
-from unstract.core.network.destination import DestinationKind
+from unstract.core.network.destination import DestinationKind, pin_google_token_uri
 
 logger = logging.getLogger(__name__)
 
@@ -40,7 +40,9 @@ class BigQuery(UnstractDB):
         from google.cloud import bigquery
 
         self.bigquery = bigquery
-        self.json_credentials = json.loads(settings.get("json_credentials", "{}"))
+        self.json_credentials = pin_google_token_uri(
+            json.loads(settings.get("json_credentials", "{}"))
+        )
         self.big_query_table_size = BIG_QUERY_TABLE_SIZE
 
     @staticmethod

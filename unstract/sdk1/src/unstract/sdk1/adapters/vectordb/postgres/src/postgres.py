@@ -87,10 +87,12 @@ class Postgres(VectorDBAdapter):
         try:
             port = int(str(self._config.get(Constants.PORT)).strip())
         except ValueError as e:
-            raise AdapterError("The port must be a number.") from e
+            raise AdapterError("The port must be a number.", safe_to_show=True) from e
         database = self._config.get(Constants.DATABASE)
         if database is not None and "?" in str(database):
-            raise AdapterError("The database name must not contain '?'.")
+            raise AdapterError(
+                "The database name must not contain '?'.", safe_to_show=True
+            )
         parts = {
             "username": self._config.get(Constants.USER),
             "password": self._config.get(Constants.PASSWORD),

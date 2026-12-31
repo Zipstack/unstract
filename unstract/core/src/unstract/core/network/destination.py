@@ -52,8 +52,8 @@ beside one), the hosts that can be read are checked. A host that is not ASCII
 is checked in the form IDNA maps it to. A field naming more than
 ``MAX_HOSTS_PER_FIELD`` host and port pairs is refused here too, so the check is
 bounded. An error in the guard itself is logged and blocks nothing. Google
-credentials are not judged. The ceilings described at the end apply in every
-mode.
+credentials and directories on the server are not judged. The ceilings
+described at the end apply in every mode.
 
 The rest of this description is about ``enforce``, and what ``report`` logs.
 
@@ -183,6 +183,7 @@ REFUSED_CREDENTIAL_TYPE = "unsupported-credential-type"
 REFUSED_CREDENTIAL_FORMAT = "unsupported-credential-format"
 REFUSED_NONEXISTENT = "nonexistent-name"
 REFUSED_TOO_MANY_HOSTS = "too-many-hosts"
+REFUSED_SERVER_PATH = "server-path"
 # Refused whatever the mode is.
 REFUSED_LINK_LOCAL_OR_METADATA = "link-local-or-metadata"
 # Reasons that say the check could not be completed, not that the destination
@@ -267,6 +268,13 @@ _UNIX_URL_RE = re.compile(
 # impersonated_service_account's source credentials), or are a person's
 # refresh token rather than a service's key.
 _GCP_CREDENTIAL_TYPES = frozenset({"service_account"})
+# Where google-auth posts a service account's signed JWT for a token.
+GOOGLE_TOKEN_URI = "https://oauth2.googleapis.com/token"
+# The connect-string parameters that name a directory python-oracledb reads.
+# They override the wallet_location and config_dir arguments.
+_ORACLE_SERVER_PATH_RE = re.compile(
+    r"(?:wallet_location|my_wallet_directory|config_dir|tns_admin)\s*=", re.IGNORECASE
+)
 # MSSQL protocol prefixes. tcp: and admin: still name a TCP host; np: (named
 # pipes over SMB) and lpc: (shared memory) do not, and are refused.
 _MSSQL_TCP_PREFIXES = ("tcp:", "admin:")
@@ -314,7 +322,11 @@ class DestinationKind(StrEnum):
     """Google credentials JSON. Only a service-account key is accepted: the
     other types (``external_account``, ``impersonated_service_account``,
     ``authorized_user``) make google-auth fetch URLs or read files the JSON
-    names. A key's own ``token_uri`` is checked in phase 2 (UN-4717)."""
+    names. A key's own ``token_uri`` is not judged but replaced where the key
+    is used: see :func:`pin_google_token_uri`."""
+    SERVER_PATH = "server_path"
+    """A directory on the machine running the driver. Declared through
+    :class:`ServerPath`, which names the one value allowed in ``enforce``."""
 
 
 @dataclass(frozen=True)
@@ -330,7 +342,18 @@ class EmptyMeans:
     default: str
 
 
-Declaration = DestinationKind | EmptyMeans
+@dataclass(frozen=True)
+class ServerPath:
+    """A declaration for a setting that names a directory the driver reads on
+    the server. ``enforce`` refuses any value but ``default``: no directory
+    there belongs to a tenant. Outside ``enforce`` it is not judged.
+    """
+
+    default: str
+    kind: DestinationKind = DestinationKind.SERVER_PATH
+
+
+Declaration = DestinationKind | EmptyMeans | ServerPath
 
 
 @dataclass(frozen=True)
@@ -372,6 +395,13 @@ class DestinationRefusedError(ValueError):
             message = (
                 f"The credentials in '{fields}' are not supported. Use a service "
                 "account key."
+            )
+        elif any(r.reason == REFUSED_SERVER_PATH for r in refusals):
+            paths = {r.field for r in refusals if r.reason == REFUSED_SERVER_PATH}
+            message = (
+                f"'{', '.join(sorted(paths))}' names a directory on the server, "
+                "which is not allowed. Keep the default directory, and remove any "
+                "wallet or configuration directory from the connection string."
             )
         elif any(r.reason == REFUSED_NONEXISTENT for r in refusals):
             missing = {r.field for r in refusals if r.reason == REFUSED_NONEXISTENT}
@@ -1060,6 +1090,29 @@ def _gcp_credentials_refusal(value: Any) -> str | None:
     return REFUSED_CREDENTIAL_TYPE
 
 
+def pin_google_token_uri(credentials: Any) -> Any:
+    """``credentials`` with a service account key's ``token_uri`` set to Google's.
+
+    google-auth posts the signed JWT to the key's own ``token_uri``, so a
+    tenant could aim that request anywhere. It is overwritten rather than
+    refused because older keys carry a legacy Google URL. Applies only in
+    ``enforce``; JSON text comes back as text, and anything that is not a
+    service account key comes back unchanged for the guard to judge.
+    """
+    if current_mode() is not Mode.ENFORCE:
+        return credentials
+    key = credentials
+    if isinstance(credentials, str):
+        try:
+            key = json.loads(credentials)
+        except ValueError:
+            return credentials
+    if not isinstance(key, Mapping) or key.get("type") != "service_account":
+        return credentials
+    pinned = {**key, "token_uri": GOOGLE_TOKEN_URI}
+    return json.dumps(pinned) if isinstance(credentials, str) else pinned
+
+
 def _is_valid_host(host: str) -> bool:
     if any(ord(c) < 0x20 or ord(c) == 0x7F for c in host):
         # Checked first: ``inet_aton`` raises rather than answers on a NUL.
@@ -1205,7 +1258,7 @@ class _Check:
 
 
 def _declared_value(
-    settings: Mapping[str, Any], field: str, declared: Declaration
+    settings: Mapping[str, Any], field: str, declared: DestinationKind | EmptyMeans
 ) -> tuple[DestinationKind, Any]:
     """A field's kind and the value to judge: what its driver dials by default
     when it is empty and the declaration says so, or None to skip the field.
@@ -1262,6 +1315,12 @@ def _find_refusals(
     refusals: list[DestinationRefusal] = []
 
     for field, declared in declarations.items():
+        if isinstance(declared, ServerPath):
+            if settings.get(field) not in (None, "", declared.default):
+                refusals.append(
+                    DestinationRefusal(field, declared.kind, REFUSED_SERVER_PATH)
+                )
+            continue
         kind, value = _declared_value(settings, field, declared)
         if value is None:
             continue
@@ -1289,6 +1348,12 @@ def _find_refusals(
             v = value.strip()
             if len(v) > _HOST_FRAGMENT_MAX or not _HOST_FRAGMENT_RE.match(v):
                 refusals.append(DestinationRefusal(field, kind, REFUSED_HOST_FRAGMENT))
+            continue
+
+        if kind is DestinationKind.ORACLE_DSN and _ORACLE_SERVER_PATH_RE.search(
+            unquote(value)
+        ):
+            refusals.append(DestinationRefusal(field, kind, REFUSED_SERVER_PATH))
             continue
 
         try:
@@ -1333,6 +1398,8 @@ def _find_always_refused(
     """The declared destinations that are refused outside ``enforce`` too."""
     refusals: list[DestinationRefusal] = []
     for field, declared in declarations.items():
+        if isinstance(declared, ServerPath):
+            continue
         kind, value = _declared_value(settings, field, declared)
         if value is None or kind is DestinationKind.GCP_CREDENTIALS:
             continue
@@ -1453,6 +1520,7 @@ def _log_refusals(
 __all__ = [
     "ADDRESS_REASONS",
     "ALLOWED_HOSTS_ENV",
+    "GOOGLE_TOKEN_URI",
     "MODE_ENV",
     "PLATFORM_CONFIG_ENVS",
     "MAX_HOSTS_PER_FIELD",
@@ -1465,6 +1533,7 @@ __all__ = [
     "REFUSED_LINK_LOCAL_OR_METADATA",
     "REFUSED_NONEXISTENT",
     "REFUSED_ORACLE_ALIAS",
+    "REFUSED_SERVER_PATH",
     "REFUSED_TOO_MANY_HOSTS",
     "REFUSED_UNIX_SOCKET",
     "REFUSED_UNSUPPORTED_TRANSPORT",
@@ -1474,7 +1543,9 @@ __all__ = [
     "DestinationRefusedError",
     "EmptyMeans",
     "Mode",
+    "ServerPath",
     "current_mode",
     "find_refusals",
     "guard_destinations",
+    "pin_google_token_uri",
 ]

@@ -16,7 +16,11 @@ class ConnectorBaseException(Exception):
 
 
 class ConnectorError(ConnectorBaseException):
-    """Exceptions related to connectors."""
+    """Exceptions related to connectors.
+
+    ``safe_to_show`` marks a message with no text from the remote service in
+    it, so a connection test may return it to the user as it is.
+    """
 
     def __init__(
         self,
@@ -24,12 +28,14 @@ class ConnectorError(ConnectorBaseException):
         *args: Any,
         treat_as_user_message: bool = False,
         status_code: int | None = None,
+        safe_to_show: bool = False,
         **kwargs: Any,
     ) -> None:
         user_message = message if treat_as_user_message else None
         super().__init__(*args, user_message=user_message, **kwargs)
         self.message = message
         self.status_code = status_code
+        self.safe_to_show = safe_to_show
 
     def __str__(self) -> str:
         return f"{self.message}"
@@ -81,5 +87,6 @@ class DestinationNotAllowedError(ConnectorError):
             message,
             treat_as_user_message=True,
             status_code=503 if retryable else 400,
+            safe_to_show=True,
         )
         self.retryable = retryable

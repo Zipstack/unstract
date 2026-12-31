@@ -14,7 +14,7 @@ from fsspec import AbstractFileSystem
 import unstract.sdk1.patches.storage_compat  # noqa: F401
 from unstract.connectors.exceptions import ConnectorError
 from unstract.connectors.filesystems.unstract_file_system import UnstractFileSystem
-from unstract.core.network.destination import DestinationKind
+from unstract.core.network.destination import DestinationKind, pin_google_token_uri
 
 logger = logging.getLogger(__name__)
 
@@ -134,7 +134,9 @@ class GoogleCloudStorageFS(UnstractFileSystem):
                         from gcsfs import GCSFileSystem
 
                         # Parse credentials and create GCS filesystem AFTER fork
-                        json_credentials = json.loads(self._json_credentials_str)
+                        json_credentials = pin_google_token_uri(
+                            json.loads(self._json_credentials_str)
+                        )
                         self._gcs_fs = GCSFileSystem(
                             token=json_credentials,
                             project=self._project_id,
@@ -149,7 +151,7 @@ class GoogleCloudStorageFS(UnstractFileSystem):
                             "GCS credentials are not in proper JSON format. \n"
                             f"Error: \n```\n{str(e)}\n```"
                         )
-                        raise ConnectorError(error_msg) from e
+                        raise ConnectorError(error_msg, safe_to_show=True) from e
 
         return self._gcs_fs
 

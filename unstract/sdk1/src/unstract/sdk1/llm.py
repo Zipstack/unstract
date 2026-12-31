@@ -289,7 +289,8 @@ class LLM:
             self.adapter = adapters[self._adapter_id][Common.MODULE]
         except KeyError as e:
             raise SdkError(
-                f"LLM adapter not supported: {adapter_id or adapter_instance_id}"
+                f"LLM adapter not supported: {adapter_id or adapter_instance_id}",
+                safe_to_show=True,
             ) from e
 
         # Before anything is sent: refuse an internal destination.
@@ -349,7 +350,8 @@ class LLM:
         except ValueError as e:
             # `pydantic.ValidationError` subclasses `ValueError` — this catches both.
             raise SdkError(
-                f"Invalid LLM adapter metadata for {self._get_adapter_info()}: {e}"
+                f"Invalid LLM adapter metadata for {self._get_adapter_info()}: {e}",
+                safe_to_show=True,
             ) from e
 
         self._system_prompt = system_prompt or self.SYSTEM_PROMPT
@@ -393,7 +395,7 @@ class LLM:
                 "response was not obtained from the LLM provider, please recheck "
                 "the configuration."
             )
-            raise LLMError(message=msg, status_code=400)
+            raise LLMError(message=msg, status_code=400, safe_to_show=True)
         except LLMError:
             # Already wrapped in LLMError from complete(), re-raise as is
             raise
@@ -411,9 +413,9 @@ class LLM:
             elif hasattr(e, "http_status"):
                 status_code = e.http_status
 
-            # Wrap in LLMError with context
+            # The detail can hold a response body, so it is only logged.
             raise LLMError(
-                message=f"Failed to test LLM connection: {str(e)}",
+                message="Failed to test LLM connection.",
                 status_code=status_code,
                 actual_err=e,
             ) from e

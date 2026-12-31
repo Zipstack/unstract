@@ -138,4 +138,4 @@ def handle_s3fs_exception(e: Exception) -> ConnectorError:
     user_msg += (
         f"\n```\n{exc_to_append}\n```" if exc_to_append else f"\n```\n{str(e)}\n```"
     )
-    return ConnectorError(message=user_msg)
+    return ConnectorError(message=user_msg, safe_to_show=bool(exc_to_append))

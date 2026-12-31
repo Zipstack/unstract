@@ -79,7 +79,7 @@ def litellm_declarations(adapter_class: type) -> Mapping[str, Declaration]:
 
 
 def _kind(declaration: Declaration) -> DestinationKind:
-    return declaration.kind if isinstance(declaration, EmptyMeans) else declaration
+    return declaration if isinstance(declaration, DestinationKind) else declaration.kind
 
 
 def check_adapter_destinations(

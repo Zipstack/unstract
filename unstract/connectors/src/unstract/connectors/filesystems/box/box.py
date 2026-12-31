@@ -26,11 +26,13 @@ class BoxFS(UnstractFileSystem):
                 if not isinstance(settings_dict, dict):
                     raise ConnectorError(
                         "Box app settings should be a valid JSON.",
+                        safe_to_show=True,
                         treat_as_user_message=True,
                     )
             except JSONDecodeError as e:
                 raise ConnectorError(
-                    f"Error while decoding app settings into a JSON: {e}"
+                    f"Error while decoding app settings into a JSON: {e}",
+                    safe_to_show=True,
                 )
 
         try:
@@ -47,6 +49,7 @@ class BoxFS(UnstractFileSystem):
         except KeyError as e:
             raise ConnectorError(
                 f"Expected a key {e} in the Box app settings",
+                safe_to_show=True,
                 treat_as_user_message=True,
             )
         except BoxOAuthException as e:
@@ -191,6 +194,7 @@ class BoxFS(UnstractFileSystem):
             ) from e
         if not is_dir:
             raise ConnectorError(
-                "Unable to connect to Box, please check the connection settings."
+                "Unable to connect to Box, please check the connection settings.",
+                safe_to_show=True,
             )
         return True

@@ -27,7 +27,13 @@ from unstract.connectors.connectorkit import Connectorkit
 from unstract.connectors.constants import Common
 from unstract.connectors.exceptions import ConnectorError, DestinationNotAllowedError
 from unstract.core.network import destination
-from unstract.core.network.destination import MODE_ENV, DestinationKind, EmptyMeans
+from unstract.core.network.destination import (
+    GOOGLE_TOKEN_URI,
+    MODE_ENV,
+    DestinationKind,
+    EmptyMeans,
+    ServerPath,
+)
 
 # Field names that suggest a host, a URL, or something spliced into one. Broad
 # on purpose: a false match costs one NON_DESTINATION_FIELDS line with a
@@ -126,7 +132,7 @@ def test_declarations_name_real_fields_and_kinds(module_name):
     connector = _connector_class(module_name)
     fields = _fields(connector)
     for field, kind in connector.DESTINATIONS.items():
-        assert isinstance(kind, DestinationKind | EmptyMeans), (connector.__name__, field)
+        assert isinstance(kind, DestinationKind | EmptyMeans | ServerPath), (connector.__name__, field)
         assert field in fields, f"{connector.__name__}.DESTINATIONS names '{field}'"
     for field, reason in connector.NON_DESTINATION_FIELDS.items():
         assert field in fields and reason.strip(), (connector.__name__, field)
@@ -326,3 +332,55 @@ def test_an_empty_mysql_host_is_judged_as_localhost(enforce, host):
         settings["host"] = host
     with pytest.raises(DestinationNotAllowedError):
         check_connector_destinations(MySQL, settings)
+
+
+# --------------------------------------------------------------------------- #
+# UN-4717: Google token_uri and Oracle directories
+# --------------------------------------------------------------------------- #
+
+_SA_KEY = json.dumps(
+    {
+        "type": "service_account",
+        "client_email": "a@b.c",
+        "token_uri": "http://10.0.0.5/token",
+    }
+)
+
+
+def test_bigquery_uses_the_pinned_token_uri(enforce):
+    from unstract.connectors.databases.bigquery.bigquery import BigQuery
+
+    connector = BigQuery({"json_credentials": _SA_KEY})
+    assert connector.json_credentials["token_uri"] == GOOGLE_TOKEN_URI
+
+
+def test_gcs_uses_the_pinned_token_uri(enforce, monkeypatch):
+    import gcsfs
+
+    from unstract.connectors.filesystems.google_cloud_storage.google_cloud_storage import (
+        GoogleCloudStorageFS,
+    )
+
+    given: dict[str, Any] = {}
+    monkeypatch.setattr(gcsfs, "GCSFileSystem", lambda **kwargs: given.update(kwargs))
+    GoogleCloudStorageFS(
+        {"project_id": "p", "json_credentials": _SA_KEY}
+    ).get_fsspec_fs()
+    assert given["token"]["token_uri"] == GOOGLE_TOKEN_URI
+
+
+_ORACLE = {
+    "user": "u",
+    "password": "p",
+    "dsn": "93.184.216.34:1521/ORCL",
+    "wallet_password": "w",
+}
+
+
+@pytest.mark.parametrize("field", ["config_dir", "wallet_location"])
+def test_oracle_refuses_a_directory_the_tenant_chose(enforce, field):
+    from unstract.connectors.databases.oracle_db.oracle_db import OracleDB
+
+    with pytest.raises(DestinationNotAllowedError, match=field):
+        OracleDB({**_ORACLE, field: "/var/secrets"})
+    OracleDB({**_ORACLE, field: "/opt/OracleCloud/MYDB"})

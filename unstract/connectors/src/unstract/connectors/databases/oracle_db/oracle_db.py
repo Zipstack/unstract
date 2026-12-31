@@ -13,28 +13,28 @@ from unstract.connectors.databases.sql_safety import (
     validate_identifier,
 )
 from unstract.connectors.databases.unstract_db import UnstractDB
-from unstract.core.network.destination import DestinationKind
+from unstract.core.network.destination import DestinationKind, ServerPath
 
 logger = logging.getLogger(__name__)
+
+DEFAULT_WALLET_DIR = "/opt/OracleCloud/MYDB"
 
 
 class OracleDB(UnstractDB):
     DESTINATIONS = {
         "dsn": DestinationKind.ORACLE_DSN,
-    }
-    NON_DESTINATION_FIELDS = {
-        "config_dir": "A directory on the worker, not a network destination.",
-        "wallet_location": "A directory on the worker, not a network destination.",
+        "config_dir": ServerPath(DEFAULT_WALLET_DIR),
+        "wallet_location": ServerPath(DEFAULT_WALLET_DIR),
     }
 
     def __init__(self, settings: dict[str, Any]):
         super().__init__("OracleDB")
 
-        self.config_dir = settings.get("config_dir", "/opt/OracleCloud/MYDB")
+        self.config_dir = settings.get("config_dir", DEFAULT_WALLET_DIR)
         self.user = settings.get("user", "admin")
         self.password = settings.get("password", "")
         self.dsn = settings.get("dsn", "")
-        self.wallet_location = settings.get("wallet_location", "/opt/OracleCloud/MYDB")
+        self.wallet_location = settings.get("wallet_location", DEFAULT_WALLET_DIR)
         self.wallet_password = settings.get("wallet_password", "")
         if not (
             self.config_dir

@@ -18,6 +18,7 @@ class SdkError(Exception):
         message: str = DEFAULT_MESSAGE,
         status_code: int | None = None,
         actual_err: Exception | None = None,
+        safe_to_show: bool = False,
     ) -> None:
         """Initialize the SdkError exception.
 
@@ -25,8 +26,11 @@ class SdkError(Exception):
             message: Error message description
             status_code: HTTP status code associated with the error
             actual_err: The original exception that caused this error
+            safe_to_show: Whether the message has no text from the remote
+                service in it, so a connection test may return it as it is
         """
         super().__init__(message)
+        self.safe_to_show = safe_to_show
         # Make it user friendly wherever possible
         self.message = message
         if actual_err:
@@ -94,7 +98,9 @@ class AdapterDestinationError(SdkError):
 
     def __init__(self, message: str, retryable: bool = False) -> None:
         """Wrap the guard's message as a 400, or a 503 if it may clear."""
-        super().__init__(message, status_code=503 if retryable else 400)
+        super().__init__(
+            message, status_code=503 if retryable else 400, safe_to_show=True
+        )
         self.retryable = retryable
 
 

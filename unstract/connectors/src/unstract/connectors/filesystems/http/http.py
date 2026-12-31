@@ -128,6 +128,7 @@ class HttpFS(UnstractFileSystem):
         if not is_dir:
             raise ConnectorError(
                 "Unable to connect to HTTP server, "
-                "please check the connection settings."
+                "please check the connection settings.",
+                safe_to_show=True,
             )
         return True

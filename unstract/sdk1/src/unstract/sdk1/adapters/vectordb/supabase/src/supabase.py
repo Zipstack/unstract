@@ -89,7 +89,7 @@ class Supabase(VectorDBAdapter):
             try:
                 port = int(str(self._config.get(Constants.PORT)).strip())
             except ValueError as e:
-                raise AdapterError("The port must be a number.") from e
+                raise AdapterError("The port must be a number.", safe_to_show=True) from e
             db_name = quote(str(self._config.get(Constants.DATABASE)), safe="")
 
             postgres_connection_string = (

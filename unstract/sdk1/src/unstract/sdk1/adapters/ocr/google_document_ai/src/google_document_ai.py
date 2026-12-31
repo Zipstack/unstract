@@ -9,7 +9,7 @@ import requests
 from filetype import filetype
 from google.auth.transport import requests as google_requests
 from google.oauth2.service_account import Credentials
-from unstract.core.network.destination import DestinationKind
+from unstract.core.network.destination import DestinationKind, pin_google_token_uri
 from unstract.sdk1.adapters.exceptions import AdapterError
 from unstract.sdk1.adapters.ocr.constants import FileType
 from unstract.sdk1.adapters.ocr.ocr_adapter import OCRAdapter
@@ -50,7 +50,9 @@ class GoogleDocumentAI(OCRAdapter):
         if not google_service_account:
             logger.error("Google service account not found")
         else:
-            self.google_service_account = json.loads(google_service_account)
+            self.google_service_account = pin_google_token_uri(
+                json.loads(google_service_account)
+            )
 
     SCHEMA_PATH = f"{os.path.dirname(__file__)}/static/json_schema.json"
 

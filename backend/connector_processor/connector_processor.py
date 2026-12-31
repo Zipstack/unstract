@@ -6,6 +6,8 @@ from typing import Any
 from connector_auth_v2.constants import ConnectorAuthKey
 from connector_auth_v2.pipeline.common import ConnectorAuthHelper
 from connector_v2.constants import ConnectorInstanceKey as CIKey
+from rest_framework.exceptions import APIException
+from utils.connection_failure import describe_connection_failure
 
 from backend.exceptions import UnstractFSException
 from connector_processor.constants import ConnectorKeys
@@ -158,10 +160,18 @@ class ConnectorProcessor:
             test_result = connector_impl.test_credentials()
             logger.info(f"{connector_id} test result: {test_result}")
             return test_result
-        except FSAccessDeniedError as e:
-            raise UnstractFSException(core_err=e) from e
-        except ConnectorError as e:
-            raise TestConnectorInputError(core_err=e) from e
+        except APIException:
+            raise
+        except Exception as e:
+            # Not only ConnectorError: the default handler returns str() of any other.
+            shown = ConnectorError(
+                describe_connection_failure(e, f"connector {connector_id}"),
+                treat_as_user_message=True,
+                status_code=e.status_code if isinstance(e, ConnectorError) else None,
+            )
+            if isinstance(e, FSAccessDeniedError):
+                raise UnstractFSException(core_err=shown) from e
+            raise TestConnectorInputError(core_err=shown) from e
 
     def get_connector_data_with_key(connector_id: str, key_value: str) -> Any:
         """Generic Function to get connector data with provided key."""
