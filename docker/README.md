@@ -108,6 +108,15 @@ services:
 Only do this on a trusted network. These ports have no authentication in front
 of them beyond what each service does itself.
 
+## Traefik serves plain HTTP
+
+The bundled Traefik listens on port `80` with no certificate, so logins, API keys
+and documents are not encrypted on the way to it. That is fine on this machine
+(`http://frontend.unstract.localhost`). For any other use, put a load balancer or
+reverse proxy that terminates TLS in front of it, and let only that proxy reach
+port `80` (see the firewall note above). It then decides the TLS version and the
+key exchange, including post-quantum `X25519MLKEM768`, that clients get.
+
 ## Development with Docker Compose Watch
 
 [Docker Compose Watch](https://docs.docker.com/compose/how-tos/file-watch/) (available in Docker Compose v2.22.0+) enables a streamlined development workflow by automatically syncing code changes to containers and restarting services as needed.
