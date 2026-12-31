@@ -117,16 +117,45 @@ export async function deletePromptDocument(
   });
 }
 
-/** `POST prompt-studio/index-document/<tool>`; the result arrives later. */
+const indexAcceptedSchema = z.object({ task_id: z.string() });
+
+/** `POST prompt-studio/index-document/<tool>`: starts a task and returns its id. */
 export async function indexPromptDocument(
   { toolId, documentId }: DocumentRef,
   { signal, org }: RequestOptions = {},
-): Promise<void> {
-  await http.post(
+): Promise<string> {
+  const { data } = await http.post<unknown>(
     orgPath(`/prompt-studio/index-document/${encodeURIComponent(toolId)}`, org),
     { document_id: documentId },
     { signal },
   );
+  return indexAcceptedSchema.parse(data).task_id;
+}
+
+const taskStatusSchema = z.object({
+  status: z.enum(["processing", "completed", "failed"]),
+});
+export type TaskStatus = z.infer<typeof taskStatusSchema>["status"];
+
+/**
+ * `GET prompt-studio/<tool>/task-status/<task>`. A failed task answers with a
+ * 500 that carries its status; any other 500 is an error.
+ */
+export async function fetchTaskStatus(
+  { toolId, taskId }: Readonly<{ toolId: string; taskId: string }>,
+  { signal, org }: RequestOptions = {},
+): Promise<TaskStatus> {
+  const { data } = await http.get<unknown>(
+    orgPath(
+      `/prompt-studio/${encodeURIComponent(toolId)}/task-status/${encodeURIComponent(taskId)}`,
+      org,
+    ),
+    {
+      signal,
+      validateStatus: (code) => (code >= 200 && code < 300) || code === 500,
+    },
+  );
+  return taskStatusSchema.parse(data).status;
 }
 
 /** `GET prompt-studio/file/<tool>?document_id=&view_type=`. */

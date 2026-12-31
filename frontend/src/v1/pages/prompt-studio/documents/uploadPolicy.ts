@@ -111,7 +111,7 @@ export function planUploads(
 }
 
 /**
- * Why uploads are refused for a tool's LLM profiles, as v0 words it: the
+ * Why uploads are refused for a tool's LLM profiles: the
  * backend reads the default profile when a file arrives. Null when allowed.
  */
 export function profileGate(

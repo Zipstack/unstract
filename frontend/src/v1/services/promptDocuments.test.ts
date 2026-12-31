@@ -18,6 +18,7 @@ import { setOrganizationId } from "./context";
 import {
   deletePromptDocument,
   fetchDocumentContent,
+  fetchTaskStatus,
   indexPromptDocument,
   listPromptDocuments,
   promptDocumentKeys,
@@ -116,8 +117,27 @@ it("starts indexing a document", async () => {
       },
     ),
   );
-  await indexPromptDocument({ toolId: TOOL_ID, documentId: "doc-1" });
+  await expect(
+    indexPromptDocument({ toolId: TOOL_ID, documentId: "doc-1" }),
+  ).resolves.toBe("t");
   expect(body).toEqual({ document_id: "doc-1" });
+});
+
+it("reads a task's status, a failed one from its 500", async () => {
+  const task = { toolId: TOOL_ID, taskId: "t" };
+  const answer = (body: object, status = 200) =>
+    mockApi(
+      http.get(apiPath(ORG, `/prompt-studio/${TOOL_ID}/task-status/t`), () =>
+        HttpResponse.json(body, { status }),
+      ),
+    );
+  answer({ task_id: "t", status: "processing" });
+  await expect(fetchTaskStatus(task)).resolves.toBe("processing");
+  answer({ task_id: "t", status: "failed", error: "no text" }, 500);
+  await expect(fetchTaskStatus(task)).resolves.toBe("failed");
+  // A 500 of another kind says nothing about the task.
+  answer({ detail: "boom" }, 500);
+  await expect(fetchTaskStatus(task)).rejects.toThrow();
 });
 
 it("fetches a document's original or extracted contents", async () => {

@@ -40,7 +40,7 @@ const fresh = (toolId: string, saved: string | null): Shown => ({
 
 /**
  * The document the workspace shows, starting from the tool's saved one
- * (`output`; an unset tool sends ""). As in v0, picking a document saves it
+ * (`output`; an unset tool sends ""). Picking a document saves it
  * on the tool. Saves go one at a time, and a pick replaced while it is still
  * queued is skipped. A failed save goes back to the last document saved (after
  * a removal of the shown one, the first one left), unless a newer pick is on

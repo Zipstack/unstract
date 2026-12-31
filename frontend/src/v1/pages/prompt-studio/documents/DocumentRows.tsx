@@ -4,8 +4,8 @@ import { ACTION_ICONS } from "@v1/lib/icons";
 import type { PromptDocument } from "@v1/services/promptDocuments";
 import type { JSX, ReactNode } from "react";
 import { type DocumentState, formatBytes, rowMeta } from "./documentFacts";
+import type { UploadRow } from "./documentWork";
 import { StatusBadge } from "./StatusBadge";
-import type { UploadRow } from "./useUploads";
 
 const FileIcon = ACTION_ICONS.document;
 

@@ -16,14 +16,7 @@ import {
   promptDocumentQueries,
   type UploadedDocument,
 } from "@v1/services/promptDocuments";
-import {
-  type JSX,
-  type ReactNode,
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-} from "react";
+import { type JSX, type ReactNode, useMemo, useRef, useState } from "react";
 import { DocumentRow, UploadingRow } from "./DocumentRows";
 import { documentState, failureReason, footerSummary } from "./documentFacts";
 import { FileDrop, type FileDropHandle } from "./FileDrop";
@@ -34,7 +27,7 @@ import {
   policyCaption,
   type UploadPolicy,
 } from "./uploadPolicy";
-import { INDEX_POLL_MS, useIndexing } from "./useIndexing";
+import { useIndexing } from "./useIndexing";
 import { useUploads } from "./useUploads";
 
 export type DocumentsPanelProps = Readonly<{
@@ -72,7 +65,7 @@ const AddIcon = ACTION_ICONS.add;
  * workspace frame puts it in its Documents tab or dialog.
  */
 export function DocumentsPanel(props: DocumentsPanelProps): JSX.Element {
-  // Uploads, index waits and removals belong to one tool; another starts afresh.
+  // Removals in flight belong to one tool; another starts afresh.
   return <ToolDocumentsPanel key={props.toolId} {...props} />;
 }
 
@@ -90,19 +83,8 @@ function ToolDocumentsPanel({
   const queryClient = useQueryClient();
   const drop = useRef<FileDropHandle | null>(null);
   const indexing = useIndexing(toolId);
-  const list = useQuery({
-    ...promptDocumentQueries.list(toolId),
-    refetchInterval: indexing.ids.size > 0 ? INDEX_POLL_MS : false,
-  });
+  const list = useQuery(promptDocumentQueries.list(toolId));
   const documents = list.data ?? [];
-  const { settle } = indexing;
-  // Each fetch, not each new data: an unchanged list keeps its reference, and
-  // a failing one must still let the wait run out.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: judged on each fetch
-  useEffect(
-    () => settle(list.data),
-    [list.dataUpdatedAt, list.errorUpdatedAt, settle],
-  );
 
   const busyIds = useMemo(
     () => new Set([...indexing.ids, ...indexingIds]),

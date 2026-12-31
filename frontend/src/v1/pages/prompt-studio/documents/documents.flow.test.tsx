@@ -121,7 +121,7 @@ it("uploads a document, switches documents and removes one", async () => {
     expect(viewer).toHaveTextContent(`text of ${FIRST.document_id}`),
   );
 
-  // Upload: the new document joins the list and the switcher.
+  // Upload
   await user.upload(
     screen.getByTestId("file-drop-input"),
     new File(["%PDF-1.4"], "new_statement.pdf", { type: "application/pdf" }),
@@ -131,7 +131,7 @@ it("uploads a document, switches documents and removes one", async () => {
   ).toBeInTheDocument();
   expect(screen.getByText("1 of 3")).toBeInTheDocument();
 
-  // Switch: the viewer shows the chosen document, and the tool saves it.
+  // Switch
   await user.click(
     screen.getByRole("button", { name: `Document: ${FIRST.document_name}` }),
   );
@@ -147,7 +147,7 @@ it("uploads a document, switches documents and removes one", async () => {
   );
   expect(screen.getByText("2 of 3")).toBeInTheDocument();
 
-  // Remove the shown document: the viewer moves to the first one left.
+  // Remove
   const list = screen.getByRole("list", { name: "Documents" });
   await user.click(
     within(list).getByRole("button", {
@@ -179,7 +179,7 @@ it("shows a seeded parse failure's reason, and Retry indexes it again", async ()
       apiPath(ORG, `/prompt-studio/index-document/${TOOL_ID}`),
       async ({ request }) => {
         indexed.push(await request.json());
-        return HttpResponse.json({}, { status: 202 });
+        return HttpResponse.json({ task_id: "task-1" }, { status: 202 });
       },
     ),
   );
