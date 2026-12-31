@@ -1,4 +1,6 @@
 import { useQueryClient } from "@tanstack/react-query";
+import { listPromptOutputs } from "@v1/services/promptOutputs";
+import { reportApiError } from "@v1/services/report";
 import { promptRunStore, type RunStore } from "@v1/stores/promptRuns";
 import {
   createContext,
@@ -54,9 +56,29 @@ export function usePromptRunActions(): RunEngine | null {
   return useContext(RunEngineContext);
 }
 
+async function completeStoredRuns(
+  store: RunStore,
+  toolId: string,
+): Promise<void> {
+  try {
+    const lists = await Promise.all(
+      [false, true].map((singlePass) =>
+        listPromptOutputs({ toolId, singlePass }),
+      ),
+    );
+    store.getState().completeFromOutputs(lists.flat(), Date.now());
+  } catch (error) {
+    // The runs stay as they are, and still time out.
+    reportApiError(error, { notify: false });
+  }
+}
+
 /**
  * For the workspace: on mount during a run of this tool, refetch its outputs,
- * so returning to the project shows the latest state from the server.
+ * so returning to the project shows the latest state from the server. A run
+ * whose output is already stored is completed: its result event was sent
+ * while no engine was listening. A run that failed meanwhile stores nothing,
+ * so it ends only when it times out.
  */
 export function useRefreshOutputsOnReturn(
   toolId: string,
@@ -66,6 +88,7 @@ export function useRefreshOutputsOnReturn(
   useEffect(() => {
     if (isToolRunning(store.getState(), toolId)) {
       void refreshToolOutputs(queryClient, toolId);
+      void completeStoredRuns(store, toolId);
     }
   }, [queryClient, store, toolId]);
 }

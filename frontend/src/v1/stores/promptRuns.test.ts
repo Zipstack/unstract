@@ -1,11 +1,13 @@
 import { describe, expect, it } from "vitest";
 import {
+  completeFromOutputs,
   createPromptRunStore,
   EMPTY_RUN_STATE,
   enqueueRuns,
   expireStaleRuns,
   failRun,
   MAX_ACTIVE_REQUESTS,
+  markRunAccepted,
   markRunCompleted,
   markRunFailed,
   markRunStarted,
@@ -400,18 +402,28 @@ describe("events", () => {
 
 describe("stale runs", () => {
   const LIMIT = 1000;
-  const startAt = (runs: RunRequest[], now: number) =>
-    takeNextRequests(enqueueRuns(EMPTY_RUN_STATE, runs), now)[0];
+  const REQUEST_LIMIT = 5000;
+  const limits = { resultMs: LIMIT, requestMs: REQUEST_LIMIT };
+  /** Runs sent and accepted at `now`. */
+  const startAt = (
+    runs: RunRequest[],
+    now: number,
+    state: RunState = EMPTY_RUN_STATE,
+  ) =>
+    runs.reduce(
+      (current, run) => markRunAccepted(current, run.runId, now),
+      takeNextRequests(enqueueRuns(state, runs), now)[0],
+    );
 
   it("fails the in-flight entries older than the limit and names their tools", () => {
     const old = request();
     let state = startAt([old], 100);
     const young = request({ toolId: "tool-2", documentId: "doc-2" });
-    state = takeNextRequests(enqueueRuns(state, [young]), 600)[0];
-    const [early, none] = expireStaleRuns(state, 100 + LIMIT - 1, LIMIT);
+    state = startAt([young], 600, state);
+    const [early, none] = expireStaleRuns(state, 100 + LIMIT - 1, limits);
     expect(early).toBe(state);
     expect(none).toEqual([]);
-    const [expired, toolIds] = expireStaleRuns(state, 100 + LIMIT, LIMIT);
+    const [expired, toolIds] = expireStaleRuns(state, 100 + LIMIT, limits);
     expect(toolIds).toEqual(["tool-1"]);
     expect(entry(expired)).toMatchObject({
       status: "failed",
@@ -424,14 +436,55 @@ describe("stale runs", () => {
   it("leaves queued and settled entries alone", () => {
     const run = request();
     const queued = enqueueRuns(EMPTY_RUN_STATE, [run]);
-    expect(expireStaleRuns(queued, 10 * LIMIT, LIMIT)[0]).toBe(queued);
+    expect(expireStaleRuns(queued, 10 * LIMIT, limits)[0]).toBe(queued);
     const done = markRunCompleted(
       startAt([run], 0),
       signal({ runId: run.runId }),
       1,
       2,
     );
-    expect(expireStaleRuns(done, 10 * LIMIT, LIMIT)[0]).toBe(done);
+    expect(expireStaleRuns(done, 10 * LIMIT, limits)[0]).toBe(done);
+  });
+
+  it("gives an unanswered request its own limit, and counts a result's from the dispatch", () => {
+    const run = request();
+    const [sent] = takeNextRequests(enqueueRuns(EMPTY_RUN_STATE, [run]), 0);
+    const late = REQUEST_LIMIT - 1;
+    expect(expireStaleRuns(sent, late, limits)[0]).toBe(sent);
+    expect(expireStaleRuns(sent, REQUEST_LIMIT, limits)[1]).toEqual(["tool-1"]);
+    for (const dispatched of [
+      markRunAccepted(sent, run.runId, late),
+      markRunStarted(sent, signal({ runId: run.runId }), null, late),
+    ]) {
+      expect(entry(dispatched)?.startedAt).toBe(0);
+      expect(expireStaleRuns(dispatched, late + LIMIT - 1, limits)[0]).toBe(
+        dispatched,
+      );
+      expect(expireStaleRuns(dispatched, late + LIMIT, limits)[1]).toEqual([
+        "tool-1",
+      ]);
+    }
+  });
+
+  it("does not restart the clock when the answer trails the started event", () => {
+    const run = request();
+    const [sent] = takeNextRequests(enqueueRuns(EMPTY_RUN_STATE, [run]), 0);
+    const started = markRunStarted(sent, signal({ runId: run.runId }), null, 5);
+    expect(markRunAccepted(started, run.runId, 500)).toBe(started);
+  });
+
+  it.each([
+    -3_600_000, 3_600_000,
+  ])("times a run from another tab by this tab's clock (server off by %s ms)", (offset) => {
+    const state = markRunStarted(
+      EMPTY_RUN_STATE,
+      signal({ runId: "other-tab" }),
+      offset,
+      100,
+    );
+    expect(entry(state)?.startedAt).toBe(offset);
+    expect(expireStaleRuns(state, 99 + LIMIT, limits)[0]).toBe(state);
+    expect(expireStaleRuns(state, 100 + LIMIT, limits)[1]).toEqual(["tool-1"]);
   });
 
   it("expires a stale single-pass run", () => {
@@ -442,8 +495,9 @@ describe("stale runs", () => {
         { toolId: "tool-1", documentId: "doc-1", runId: "sp-1" },
         0,
       );
-    expect(store.getState().expireStale(LIMIT - 1, LIMIT)).toEqual([]);
-    expect(store.getState().expireStale(LIMIT, LIMIT)).toEqual(["tool-1"]);
+    store.getState().accepted("sp-1", 0);
+    expect(store.getState().expireStale(LIMIT - 1, limits)).toEqual([]);
+    expect(store.getState().expireStale(LIMIT, limits)).toEqual(["tool-1"]);
     expect(
       store.getState().singlePass[singlePassKey("tool-1", "doc-1")]?.failure
         ?.message,
@@ -452,7 +506,7 @@ describe("stale runs", () => {
 
   it("lets a late result settle a timed-out run", () => {
     const run = request();
-    let [state] = expireStaleRuns(startAt([run], 0), LIMIT, LIMIT);
+    let [state] = expireStaleRuns(startAt([run], 0), LIMIT, limits);
     state = markRunCompleted(state, signal({ runId: run.runId }), 900, 100);
     expect(entry(state)?.status).toBe("completed");
   });
@@ -476,6 +530,85 @@ describe("failed requests", () => {
     expect(entry(state, "p2")?.status).toBe("failed");
     expect(entry(state, "p1", "doc-2")?.status).toBe("queued");
     expect(failRun(state, run.runId, failure, 60)).toBe(state);
+  });
+
+  it("goes back to running when the run turns out to have been dispatched", () => {
+    const run = request();
+    const started = signal({ runId: run.runId });
+    const [sent] = takeNextRequests(enqueueRuns(EMPTY_RUN_STATE, [run]), 10);
+    const failed = failRun(sent, run.runId, failure, 50);
+    const revived = markRunStarted(failed, started, 55, 60);
+    expect(entry(revived)).toMatchObject({
+      status: "running",
+      startedAt: 10,
+      finishedAt: null,
+      failure: null,
+    });
+    // A failure the server reported is final.
+    const settled = markRunFailed(failed, started, failure, 70);
+    expect(markRunStarted(settled, started, 55, 80)).toBe(settled);
+  });
+
+  it("revives a single-pass run too", () => {
+    const store = createPromptRunStore();
+    const target = { toolId: "tool-1", documentId: "doc-1", runId: "sp-1" };
+    store.getState().dispatchSinglePass(target, 1);
+    store.getState().fail("sp-1", failure, 2);
+    store
+      .getState()
+      .started(signal({ runId: "sp-1", singlePass: true }), null, 3);
+    expect(
+      store.getState().singlePass[singlePassKey("tool-1", "doc-1")],
+    ).toMatchObject({ status: "running", failure: null });
+  });
+});
+
+describe("completeFromOutputs", () => {
+  it("completes only the runs whose own output is stored", () => {
+    const store = createPromptRunStore();
+    const bulk = request({ promptIds: ["p1", "p2"] });
+    store.getState().enqueue([bulk]);
+    store.getState().take(1);
+    store
+      .getState()
+      .dispatchSinglePass(
+        { toolId: "tool-1", documentId: "doc-1", runId: "sp-1" },
+        1,
+      );
+    store.getState().completeFromOutputs(
+      [
+        { prompt_id: "p1", run_id: bulk.runId },
+        { prompt_id: "p2", run_id: "an-earlier-run" },
+        { prompt_id: "p9", run_id: "sp-1" },
+      ],
+      9,
+    );
+    expect(entry(store.getState(), "p1")).toMatchObject({
+      status: "completed",
+      finishedAt: 9,
+    });
+    expect(entry(store.getState(), "p2")?.status).toBe("running");
+    expect(
+      store.getState().singlePass[singlePassKey("tool-1", "doc-1")]?.status,
+    ).toBe("completed");
+  });
+
+  it("corrects a run that failed here, not one the server failed", () => {
+    const run = request();
+    const rows = [{ prompt_id: "p1", run_id: run.runId }];
+    const queued = enqueueRuns(EMPTY_RUN_STATE, [run]);
+    const failedHere = failRun(queued, run.runId, failure, 5);
+    expect(entry(completeFromOutputs(failedHere, rows, 6))).toMatchObject({
+      status: "completed",
+      failure: null,
+    });
+    const failed = markRunFailed(
+      queued,
+      signal({ runId: run.runId }),
+      failure,
+      5,
+    );
+    expect(completeFromOutputs(failed, rows, 6)).toBe(failed);
   });
 });
 
@@ -560,13 +693,14 @@ describe("single pass", () => {
 describe("store actions", () => {
   it("enqueues, takes, fails, releases and expires through the store", () => {
     const store = createPromptRunStore();
+    const limits = { resultMs: 2, requestMs: 10 };
     const run = request();
     store.getState().enqueue([run]);
     expect(store.getState().take(10)).toEqual([run]);
     expect(store.getState().active).toBe(1);
     store.getState().started(signal({ runId: run.runId }), null, 11);
-    expect(store.getState().expireStale(12, 2)).toEqual(["tool-1"]);
-    expect(store.getState().expireStale(13, 2)).toEqual([]);
+    expect(store.getState().expireStale(13, limits)).toEqual(["tool-1"]);
+    expect(store.getState().expireStale(14, limits)).toEqual([]);
     const second = request({ documentId: "doc-2" });
     store.getState().enqueue([second]);
     store.getState().fail(second.runId, failure, 14);

@@ -1,4 +1,4 @@
-import type { QueryClient } from "@tanstack/react-query";
+import { type QueryClient, QueryObserver } from "@tanstack/react-query";
 import { setOrganizationId } from "@v1/services/context";
 import { ApiError } from "@v1/services/errors";
 import {
@@ -32,6 +32,7 @@ import {
   PENDING_MESSAGE,
   type RunClient,
   type RunEngine,
+  STALE_REQUEST_MS,
   STALE_RUN_MS,
 } from "./engine";
 
@@ -291,6 +292,24 @@ describe("stale runs", () => {
     expect(notified.filter((n) => n.kind === "warning")).toHaveLength(0);
   });
 
+  it("counts the sixteen minutes from the answer, not the request", async () => {
+    engine.run({
+      toolId: TOOL_ID,
+      promptIds: ["p1"],
+      profileIds: ["profile-1"],
+      documentIds: ["doc-1"],
+    });
+    // The backend extracts and indexes the document before it answers.
+    await vi.advanceTimersByTimeAsync(STALE_RUN_MS + 60_000);
+    expect(entry()?.status).toBe("running");
+    pending[0]?.resolve(accepted("run-1"));
+    await flush();
+    await vi.advanceTimersByTimeAsync(STALE_RUN_MS - 5_000);
+    expect(entry()?.status).toBe("running");
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(entry()?.status).toBe("failed");
+  });
+
   it("expires a run whose request never answers", async () => {
     engine.run({
       toolId: TOOL_ID,
@@ -298,7 +317,7 @@ describe("stale runs", () => {
       profileIds: ["profile-1"],
       documentIds: ["doc-1"],
     });
-    await vi.advanceTimersByTimeAsync(STALE_RUN_MS);
+    await vi.advanceTimersByTimeAsync(STALE_REQUEST_MS);
     expect(entry()?.status).toBe("failed");
   });
 
@@ -310,7 +329,7 @@ describe("stale runs", () => {
       documentIds: Array.from({ length: 6 }, (_, i) => `doc-${i}`),
     });
     expect(client.runPrompt).toHaveBeenCalledTimes(5);
-    await vi.advanceTimersByTimeAsync(STALE_RUN_MS);
+    await vi.advanceTimersByTimeAsync(STALE_REQUEST_MS);
     expect(entry("doc-0")?.status).toBe("failed");
     expect(client.runPrompt).toHaveBeenCalledTimes(6);
     expect(entry("doc-5")?.status).toBe("running");
@@ -327,19 +346,16 @@ describe("stale runs", () => {
     expect(notified.map((n) => n.kind)).toEqual(["warning"]);
   });
 
-  it("expires a run first seen through a started event, from the server's start", async () => {
-    // The server started the run ten minutes before this tab heard of it.
-    const serverStart = Date.now();
-    await vi.advanceTimersByTimeAsync(600_000);
+  it("expires a run first seen through a started event by this tab's clock", async () => {
     channel.emit(
       RUN_STARTED_EVENT,
       startedEvent({
         run_id: "tab-2",
-        started_at: new Date(serverStart).toISOString(),
+        // The browser's clock is far ahead of the server's.
+        started_at: new Date(Date.now() - 2 * STALE_RUN_MS).toISOString(),
       }),
     );
-    // A client-seeded timer would still have ten minutes to go.
-    await vi.advanceTimersByTimeAsync(STALE_RUN_MS - 600_000 - 1);
+    await vi.advanceTimersByTimeAsync(STALE_RUN_MS - 1);
     expect(entry()?.status).toBe("running");
     await vi.advanceTimersByTimeAsync(1);
     expect(entry()?.status).toBe("failed");
@@ -417,7 +433,7 @@ describe("stale runs", () => {
     engine = makeEngine();
     run(["doc-late"]);
     expect(client.runPrompt).toHaveBeenCalledTimes(5);
-    await vi.advanceTimersByTimeAsync(STALE_RUN_MS + 5_000);
+    await vi.advanceTimersByTimeAsync(STALE_REQUEST_MS + 5_000);
     expect(client.runPrompt).toHaveBeenCalledTimes(6);
     pending[5]?.resolve(accepted("run-6"));
     engine.dispose();
@@ -516,13 +532,14 @@ describe("events", () => {
     expect(entry("doc-9")?.startedAt).toBe(Date.now());
   });
 
-  it("settles a run whose inline outputs cannot be read, and refetches", () => {
+  it("settles a run whose inline outputs cannot be read, and refetches", async () => {
     const list = promptOutputKeys.list({ toolId: TOOL_ID, singlePass: false });
     queryClient.setQueryData(list, [] as PromptOutput[]);
     channel.emit(
       RUN_RESULT_EVENT,
       completedEvent({ run_id: "run-1", outputs: [{ output: 5 }] }),
     );
+    await flush();
     expect(entry()?.status).toBe("completed");
     expect(queryClient.getQueryState(list)?.isInvalidated).toBe(true);
   });
@@ -602,7 +619,32 @@ describe("outputs", () => {
     expect(notified.at(-1)?.kind).toBe("success");
   });
 
-  it("refetches instead of merging while one of the tool's lists is loading", () => {
+  it("reads a list again when a run ends during its first load", async () => {
+    const params = { toolId: TOOL_ID, documentId: "doc-7", singlePass: false };
+    const answers: ((rows: PromptOutput[]) => void)[] = [];
+    const observer = new QueryObserver<PromptOutput[]>(queryClient, {
+      queryKey: promptOutputKeys.list(params),
+      queryFn: () => new Promise((resolve) => answers.push(resolve)),
+    });
+    const stop = observer.subscribe(() => undefined);
+    const row = { document_manager: "doc-7" };
+    channel.emit(
+      RUN_RESULT_EVENT,
+      completedEvent({ outputs: [outputRow({ ...row, output: "new" })] }),
+    );
+    await flush();
+    expect(answers).toHaveLength(2);
+    // The first answer was read before the run wrote its output.
+    answers[0]?.([outputRow({ ...row, output: "old" })]);
+    answers[1]?.([outputRow({ ...row, output: "new" })]);
+    await flush();
+    expect(observer.getCurrentResult().data?.map((r) => r.output)).toEqual([
+      "new",
+    ]);
+    stop();
+  });
+
+  it("refetches instead of merging while one of the tool's lists is loading", async () => {
     void queryClient.prefetchQuery({
       queryKey: promptOutputKeys.list({ toolId: TOOL_ID, singlePass: true }),
       queryFn: () => new Promise<PromptOutput[]>(() => undefined),
@@ -611,6 +653,7 @@ describe("outputs", () => {
       RUN_RESULT_EVENT,
       completedEvent({ outputs: [outputRow({ output: "INV-0042" })] }),
     );
+    await flush();
     expect(
       queryClient
         .getQueryData<PromptOutput[]>(promptOutputKeys.list(docList))
@@ -621,8 +664,9 @@ describe("outputs", () => {
     ).toBe(true);
   });
 
-  it("marks the tool's lists stale when the event carries no outputs", () => {
+  it("marks the tool's lists stale when the event carries no outputs", async () => {
     channel.emit(RUN_RESULT_EVENT, completedEvent({ outputs: null }));
+    await flush();
     expect(
       queryClient.getQueryState(promptOutputKeys.list(docList))?.isInvalidated,
     ).toBe(true);

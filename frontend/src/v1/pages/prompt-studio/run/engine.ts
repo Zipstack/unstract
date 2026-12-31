@@ -39,8 +39,10 @@ import type { RunChannel } from "./channel";
  * workspace, so a run keeps going when the user leaves the project.
  */
 
-/** A run with no result after this is treated as lost. One LLM adapter call defaults to 900 s. */
+/** A dispatched run with no result after this is treated as lost. One LLM adapter call defaults to 900 s. */
 export const STALE_RUN_MS = 16 * 60 * 1000;
+/** An unanswered request is given up after this: the backend waits up to an hour for extraction before it answers. */
+export const STALE_REQUEST_MS = 60 * 60 * 1000;
 /** How often the stale-run check looks at the runs in flight. */
 const STALE_CHECK_MS = 5_000;
 export const PENDING_MESSAGE = "Document is being indexed. Please wait.";
@@ -100,12 +102,18 @@ const isToolOutputList =
   ({ queryKey }: { queryKey: readonly unknown[] }) =>
     outputListParams(queryKey)?.toolId === toolId;
 
-/** Refetches every output list of a tool that is on screen, and marks the rest stale. */
-export function refreshToolOutputs(
+/**
+ * Refetches every output list of a tool that is on screen, and marks the rest
+ * stale. A fetch under way is cancelled first: invalidating keeps a list's
+ * first fetch, which may have read the rows before the run wrote them.
+ */
+export async function refreshToolOutputs(
   queryClient: QueryClient,
   toolId: string,
 ): Promise<void> {
-  return queryClient.invalidateQueries({ predicate: isToolOutputList(toolId) });
+  const filters = { predicate: isToolOutputList(toolId) };
+  await queryClient.cancelQueries(filters);
+  await queryClient.invalidateQueries(filters);
 }
 
 /**
@@ -169,7 +177,10 @@ export function createRunEngine({
   // another tab or left by an earlier engine.
   const expireStale = () => {
     const now = Date.now();
-    const toolIds = state().expireStale(now, STALE_RUN_MS);
+    const toolIds = state().expireStale(now, {
+      resultMs: STALE_RUN_MS,
+      requestMs: STALE_REQUEST_MS,
+    });
     releaseExpired(now);
     if (toolIds.length === 0) {
       return;
@@ -190,7 +201,9 @@ export function createRunEngine({
         title: response.message || PENDING_MESSAGE,
         id: PENDING_TOAST_ID,
       });
+      return;
     }
+    state().accepted(runId, Date.now());
   };
 
   const onRequestError = (runId: string, error: unknown) => {
@@ -218,7 +231,7 @@ export function createRunEngine({
   };
 
   const releaseExpired = (now: number) => {
-    const expired = [...sent].filter(([, r]) => now - r.at >= STALE_RUN_MS);
+    const expired = [...sent].filter(([, r]) => now - r.at >= STALE_REQUEST_MS);
     for (const [runId, { controller }] of expired) {
       controller.abort();
       finish(runId);

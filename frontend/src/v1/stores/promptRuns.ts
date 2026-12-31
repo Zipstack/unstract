@@ -37,11 +37,22 @@ export type RunEntry = Readonly<{
   /** The `run_id` sent with the request; events and late results are matched on it. */
   runId: string;
   status: RunStatus;
-  /** Client clock (ms) when the request went out, or the server's start on resume. */
+  /** Client clock (ms) when the request went out, or the server's start on resume. For display only. */
   startedAt: number | null;
   finishedAt: number | null;
   elapsedSeconds: number | null;
   failure: RunFailure | null;
+}> &
+  RunLiveness;
+
+/** What the stale-run guard and a late started event go by. */
+type RunLiveness = Readonly<{
+  /** Client clock (ms) the age is measured from: the request, then its dispatch. */
+  aliveAt: number | null;
+  /** The backend has dispatched the run; until then the request is unanswered. */
+  dispatched: boolean;
+  /** Failed here (the request, or a time-out) and not by a result: the run may still be going. */
+  unconfirmed: boolean;
 }>;
 
 /** One POST: a single prompt (`fetch_response`) or several (`bulk_fetch_response`). */
@@ -63,7 +74,8 @@ export type SinglePassRun = Readonly<{
   finishedAt: number | null;
   elapsedSeconds: number | null;
   failure: RunFailure | null;
-}>;
+}> &
+  RunLiveness;
 
 /** A socket event, reduced to what the state needs. */
 export type RunSignal = Readonly<{
@@ -172,6 +184,9 @@ export function enqueueRuns(
           finishedAt: null,
           elapsedSeconds: null,
           failure: null,
+          aliveAt: null,
+          dispatched: false,
+          unconfirmed: false,
         },
       ]),
     ),
@@ -198,7 +213,7 @@ export function takeNextRequests(
     Object.entries(state.entries).map(([key, e]) => [
       key,
       runIds.has(e.runId) && e.status === "queued"
-        ? { ...e, status: "running" as const, startedAt: now }
+        ? { ...e, status: "running" as const, startedAt: now, aliveAt: now }
         : e,
     ]),
   );
@@ -216,6 +231,19 @@ export function takeNextRequests(
 /** A request was answered (accepted, pending or failed): its slot is free. */
 export function releaseRequest(state: RunState): RunState {
   return { ...state, active: Math.max(0, state.active - 1) };
+}
+
+/** The backend accepted a run's request: its age counts from now. */
+export function markRunAccepted(
+  state: RunState,
+  runId: string,
+  now: number,
+): RunState {
+  return mapRuns(state, (e) =>
+    e.runId === runId && isInFlight(e.status) && !e.dispatched
+      ? { ...e, dispatched: true, aliveAt: now }
+      : e,
+  );
 }
 
 /** Nothing was dispatched for this run (the document is still indexing). */
@@ -309,7 +337,7 @@ export function markRunStarted(
       return fresh;
     }
     const sameRun = current.runId === signal.runId;
-    if (!isInFlight(current.status)) {
+    if (!isInFlight(current.status) && !(sameRun && current.unconfirmed)) {
       // Started can trail the result of a run that failed at once: ignore it.
       return sameRun ? undefined : fresh;
     }
@@ -320,6 +348,11 @@ export function markRunStarted(
       ...current,
       status: "running",
       startedAt: current.startedAt ?? now,
+      finishedAt: null,
+      failure: null,
+      aliveAt: now,
+      dispatched: true,
+      unconfirmed: false,
     };
   };
   const base = {
@@ -330,6 +363,9 @@ export function markRunStarted(
     finishedAt: null,
     elapsedSeconds: null,
     failure: null,
+    aliveAt: now,
+    dispatched: true,
+    unconfirmed: false,
   };
   if (signal.singlePass) {
     return updateSinglePass(state, signal, (run) =>
@@ -387,7 +423,42 @@ export function markRunCompleted(
     finishedAt: now,
     elapsedSeconds,
     failure: null,
+    unconfirmed: false,
   }));
+}
+
+/** An output row, reduced to what names its run. */
+export type RunOutput = Readonly<{
+  prompt_id: string;
+  run_id?: string | null;
+}>;
+
+/**
+ * Completes the runs whose outputs the server already has: their result event
+ * came while nothing was listening.
+ */
+export function completeFromOutputs(
+  state: RunState,
+  rows: readonly RunOutput[],
+  now: number,
+): RunState {
+  const runs = new Set(rows.map((row) => row.run_id));
+  const prompts = new Set(rows.map((row) => `${row.run_id}__${row.prompt_id}`));
+  return mapRuns(state, (e) => {
+    const stored =
+      "promptId" in e
+        ? prompts.has(`${e.runId}__${e.promptId}`)
+        : runs.has(e.runId);
+    return stored && (isInFlight(e.status) || e.unconfirmed)
+      ? {
+          ...e,
+          status: "completed",
+          finishedAt: now,
+          failure: null,
+          unconfirmed: false,
+        }
+      : e;
+  });
 }
 
 export function markRunFailed(
@@ -401,6 +472,7 @@ export function markRunFailed(
     status: "failed",
     finishedAt: now,
     failure,
+    unconfirmed: false,
   }));
 }
 
@@ -421,50 +493,80 @@ const TIMEOUT_FAILURE: RunFailure = {
   retryAfterSeconds: null,
 };
 
+/** How long a run may go without a result. */
+export type RunLimits = Readonly<{
+  /** From its dispatch. */
+  resultMs: number;
+  /** From its request, while the backend has not dispatched it. */
+  requestMs: number;
+}>;
+
 /**
- * The stale-run guard: fails every request sent at least `maxAgeMs` ago that
- * has no result, and names the tools it touched. Age is read from the state,
- * so a run resumed from another tab, or left by an earlier engine, expires
- * too; a newer run of the same slot is younger and is left alone.
+ * The stale-run guard: fails every run past its limit and names the tools it
+ * touched. The backend extracts and indexes the document before it answers a
+ * request, so an unanswered one has its own limit. Age is read from the
+ * state, so a run resumed from another tab, or left by an earlier engine,
+ * expires too; a newer run of the same slot is younger and is left alone.
  */
 export function expireStaleRuns(
   state: RunState,
   now: number,
-  maxAgeMs: number,
+  limits: RunLimits,
 ): [RunState, string[]] {
   return failWhere(
     state,
-    (e) => e.startedAt !== null && now - e.startedAt >= maxAgeMs,
+    (e) =>
+      e.aliveAt !== null &&
+      now - e.aliveAt >= (e.dispatched ? limits.resultMs : limits.requestMs),
     TIMEOUT_FAILURE,
     now,
   );
 }
 
-type Flight = Pick<RunEntry, "runId" | "startedAt">;
+type AnyRun = RunEntry | SinglePassRun;
+
+/** Applies `update` to every run; the same state when none changed. */
+function mapRuns(
+  state: RunState,
+  update: <T extends AnyRun>(run: T) => T,
+): RunState {
+  let changed = false;
+  const mapAll = <T extends AnyRun>(
+    record: Readonly<Record<string, T>>,
+  ): Record<string, T> =>
+    Object.fromEntries(
+      Object.entries(record).map(([key, run]) => {
+        const next = update(run);
+        changed ||= next !== run;
+        return [key, next];
+      }),
+    );
+  const entries = mapAll(state.entries);
+  const singlePass = mapAll(state.singlePass);
+  return changed ? { ...state, entries, singlePass } : state;
+}
 
 function failWhere(
   state: RunState,
-  matches: (e: Flight) => boolean,
+  matches: (e: AnyRun) => boolean,
   failure: RunFailure,
   now: number,
 ): [RunState, string[]] {
   const toolIds = new Set<string>();
-  const fail = <T extends RunEntry | SinglePassRun>(e: T): T => {
+  const next = mapRuns(state, (e) => {
     if (!isInFlight(e.status) || !matches(e)) {
       return e;
     }
     toolIds.add(e.toolId);
-    return { ...e, status: "failed", finishedAt: now, failure };
-  };
-  const mapAll = <T extends RunEntry | SinglePassRun>(
-    record: Readonly<Record<string, T>>,
-  ): Record<string, T> =>
-    Object.fromEntries(Object.entries(record).map(([k, e]) => [k, fail(e)]));
-  const entries = mapAll(state.entries);
-  const singlePass = mapAll(state.singlePass);
-  return toolIds.size === 0
-    ? [state, []]
-    : [{ ...state, entries, singlePass }, [...toolIds]];
+    return {
+      ...e,
+      status: "failed",
+      finishedAt: now,
+      failure,
+      unconfirmed: true,
+    };
+  });
+  return [next, [...toolIds]];
 }
 
 export type RunActions = Readonly<{
@@ -472,6 +574,8 @@ export type RunActions = Readonly<{
   /** Takes the requests that fit under the cap; the caller sends them. */
   take: (now: number) => RunRequest[];
   release: () => void;
+  /** The backend accepted a run's request. */
+  accepted: (runId: string, now: number) => void;
   drop: (runId: string) => void;
   dispatchSinglePass: (
     run: Readonly<{ toolId: string; documentId: string; runId: string }>,
@@ -490,8 +594,10 @@ export type RunActions = Readonly<{
   failed: (signal: RunSignal, failure: RunFailure, now: number) => void;
   /** A run's request failed: its entries still in flight fail with it. */
   fail: (runId: string, failure: RunFailure, now: number) => void;
+  /** Completes the runs these output rows came from. */
+  completeFromOutputs: (rows: readonly RunOutput[], now: number) => void;
   /** Times out the stale runs; returns the tools they belong to. */
-  expireStale: (now: number, maxAgeMs: number) => string[];
+  expireStale: (now: number, limits: RunLimits) => string[];
   setSinglePassMode: (on: boolean) => void;
 }>;
 
@@ -508,6 +614,7 @@ export function createPromptRunStore(): RunStore {
       return taken;
     },
     release: () => set((s) => releaseRequest(s)),
+    accepted: (runId, now) => set((s) => markRunAccepted(s, runId, now)),
     drop: (runId) => set((s) => removeRun(s, runId)),
     dispatchSinglePass: ({ toolId, documentId, runId }, now) =>
       set((s) => ({
@@ -522,6 +629,9 @@ export function createPromptRunStore(): RunStore {
             finishedAt: null,
             elapsedSeconds: null,
             failure: null,
+            aliveAt: now,
+            dispatched: false,
+            unconfirmed: false,
           },
         },
       })),
@@ -532,8 +642,10 @@ export function createPromptRunStore(): RunStore {
     failed: (signal, failure, now) =>
       set((s) => markRunFailed(s, signal, failure, now)),
     fail: (runId, failure, now) => set((s) => failRun(s, runId, failure, now)),
-    expireStale: (now, maxAgeMs) => {
-      const [next, toolIds] = expireStaleRuns(get(), now, maxAgeMs);
+    completeFromOutputs: (rows, now) =>
+      set((s) => completeFromOutputs(s, rows, now)),
+    expireStale: (now, limits) => {
+      const [next, toolIds] = expireStaleRuns(get(), now, limits);
       if (toolIds.length > 0) {
         set(next);
       }

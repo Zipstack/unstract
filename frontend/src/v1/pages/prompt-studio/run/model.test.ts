@@ -38,6 +38,9 @@ function entries(...items: Partial<RunEntry>[]): Record<string, RunEntry> {
         finishedAt: null,
         elapsedSeconds: null,
         failure: null,
+        aliveAt: null,
+        dispatched: false,
+        unconfirmed: false,
         ...item,
       };
       return [runKey(e.promptId, e.documentId, e.profileId), e];

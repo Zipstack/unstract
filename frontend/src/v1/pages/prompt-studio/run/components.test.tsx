@@ -1,4 +1,4 @@
-import { act, screen } from "@testing-library/react";
+import { act, screen, waitFor } from "@testing-library/react";
 import { promptOutputKeys } from "@v1/services/promptOutputs";
 import { RUN_RESULT_EVENT } from "@v1/services/promptRuns";
 import { createPromptRunStore, runKey } from "@v1/stores/promptRuns";
@@ -340,32 +340,70 @@ describe("PromptRunProvider", () => {
     );
   });
 
-  it("refetches the tool's outputs when the workspace mounts during a run", () => {
+  it("refetches the tool's outputs when the workspace mounts during a run, and completes a run stored meanwhile", async () => {
+    const reads = vi.fn();
+    mockApi(
+      http.get(
+        apiPath(DEFAULT_SESSION, "/prompt-studio/prompt-output/"),
+        ({ request }) => {
+          const single = new URL(request.url).searchParams.get(
+            "is_single_pass_extract",
+          );
+          reads(single);
+          return HttpResponse.json(
+            single === "false" ? [outputRow({ run_id: "r" })] : [],
+          );
+        },
+      ),
+    );
     const store = createPromptRunStore();
     const idle = renderHookV1(() => useRefreshOutputsOnReturn(TOOL_ID, store));
-    const list = { toolId: TOOL_ID };
-    idle.queryClient.setQueryData(promptOutputKeys.list(list), []);
+    const list = promptOutputKeys.list({ toolId: TOOL_ID });
+    idle.queryClient.setQueryData(list, []);
     idle.unmount();
-    expect(
-      idle.queryClient.getQueryState(promptOutputKeys.list(list))
-        ?.isInvalidated,
-    ).toBe(false);
+    expect(idle.queryClient.getQueryState(list)?.isInvalidated).toBe(false);
+    expect(reads).not.toHaveBeenCalled();
 
-    store.getState().enqueue([
-      {
-        runId: "r",
-        toolId: TOOL_ID,
-        documentId: "doc-1",
-        profileId: "profile-1",
-        promptIds: ["p1"],
-      },
-    ]);
+    const request = {
+      runId: "r",
+      toolId: TOOL_ID,
+      documentId: "doc-1",
+      profileId: "profile-1",
+      promptIds: ["p1"],
+    };
+    store
+      .getState()
+      .enqueue([request, { ...request, runId: "s", documentId: "doc-2" }]);
     renderHookV1(() => useRefreshOutputsOnReturn(TOOL_ID, store), {
       queryClient: idle.queryClient,
     });
-    expect(
-      idle.queryClient.getQueryState(promptOutputKeys.list(list))
-        ?.isInvalidated,
-    ).toBe(true);
+    await waitFor(() =>
+      expect(idle.queryClient.getQueryState(list)?.isInvalidated).toBe(true),
+    );
+    const status = (documentId: string) =>
+      store.getState().entries[runKey("p1", documentId, "profile-1")]?.status;
+    await waitFor(() => expect(status("doc-1")).toBe("completed"));
+    expect(status("doc-2")).toBe("queued");
+  });
+
+  it("leaves the runs going when their outputs cannot be read", async () => {
+    mockApi(
+      http.get(apiPath(DEFAULT_SESSION, "/prompt-studio/prompt-output/"), () =>
+        HttpResponse.json({}, { status: 503 }),
+      ),
+    );
+    const logged = vi
+      .spyOn(console, "warn")
+      .mockImplementation(() => undefined);
+    const store = createPromptRunStore();
+    store
+      .getState()
+      .dispatchSinglePass({ toolId: TOOL_ID, documentId: "d", runId: "r" }, 1);
+    renderHookV1(() => useRefreshOutputsOnReturn(TOOL_ID, store));
+    await waitFor(() => expect(logged).toHaveBeenCalled());
+    logged.mockRestore();
+    expect(Object.values(store.getState().singlePass)[0]?.status).toBe(
+      "running",
+    );
   });
 });
