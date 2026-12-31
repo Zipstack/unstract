@@ -364,6 +364,8 @@ jobs:
       - name: Build service images
         uses: docker/bake-action@59cb1203cd42bcefd40a1b6d73b589e48c86040e # v7.5.0
         with:
+          # Same build context as the release workflow, so e2e tests the images we ship.
+          source: .
           files: ./docker/docker-compose.build.yaml
           load: true
           set: |

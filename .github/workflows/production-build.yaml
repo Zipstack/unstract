@@ -177,6 +177,9 @@ jobs:
         env:
           VERSION: ${{ env.DOCKER_VERSION_TAG }}
         with:
+          # Build from the checkout. The default Git context skips .dockerignore, so
+          # .python-version reached the images and uv swapped in its own Python 3.12.9.
+          source: .
           files: ./docker/docker-compose.build.yaml
           targets: ${{ matrix.service_name }}
           push: true
