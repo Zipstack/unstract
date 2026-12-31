@@ -589,6 +589,11 @@ def _execute_structure_tool_impl(params: dict) -> dict:
                 "lite_llm_adapter_instance_id", ""
             ),
             "x2text_adapter_instance_id": tool_settings[_SK.X2TEXT_ADAPTER],
+            # Optional image adapter; tools exported before the setting existed
+            # have no key and keep the local page render.
+            "image_x2text_adapter_instance_id": at_settings.get(
+                "image_x2text_adapter_instance_id", ""
+            ),
             "input_file": agentic_source_path,
             "source_file_name": source_file_name,
             "target_table": at_settings.get("target_table", ""),

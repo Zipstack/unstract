@@ -1105,6 +1105,77 @@ def test_an_unknown_adapter_role_is_refused_and_names_its_extractor(extractor, k
 
 
 # ---------------------------------------------------------------------------
+# The optional `image_x2text` adapter (table only)
+# ---------------------------------------------------------------------------
+IMAGE_X2TEXT = "44444444-4444-4444-4444-444444444444"
+
+
+def test_a_table_submit_may_name_an_image_adapter_and_it_is_passed_on():
+    s = SubmitSerializer(
+        data=_data(adapters={**TABLE_ADAPTERS, "image_x2text": IMAGE_X2TEXT})
+    )
+    assert s.is_valid(), _errs(s)
+    assert s.validated_data["extractors"][0]["adapters"] == {
+        **TABLE_ADAPTERS,
+        "image_x2text": IMAGE_X2TEXT,
+    }
+
+
+def test_a_table_submit_without_an_image_adapter_sends_only_the_three_roles():
+    """Absent, the role is not sent at all: the engine reads that as "render
+    the pages locally", the behaviour before the role existed.
+    """
+    s = SubmitSerializer(data=_data())
+    assert s.is_valid(), _errs(s)
+    assert s.validated_data["extractors"][0]["adapters"] == TABLE_ADAPTERS
+
+
+def test_the_image_adapter_must_be_a_uuid():
+    s = SubmitSerializer(
+        data=_data(adapters={**TABLE_ADAPTERS, "image_x2text": "not-a-uuid"})
+    )
+    assert not s.is_valid()
+    assert "image_x2text" in _errs(s)
+
+
+@override_settings(AGENT_KV_KV_EXTRACTOR_ENABLED=True)
+def test_a_kv_submit_naming_an_image_adapter_is_refused_as_unknown():
+    """The KV engine does not use it, so accepting it would ignore a resource
+    the caller named behind a 202.
+    """
+    entry = {
+        "name": "kv",
+        "keys": _KV_SCHEMA,
+        "adapters": {**TABLE_ADAPTERS, "image_x2text": IMAGE_X2TEXT},
+    }
+    s = SubmitSerializer(data=_data(extractors=json.dumps([entry])))
+    assert not s.is_valid()
+    msg = _errs(s)
+    assert "unknown adapters for extractor 'kv'" in msg, msg
+    assert "image_x2text" in msg, msg
+
+
+@override_settings(AGENT_KV_KV_EXTRACTOR_ENABLED=True)
+def test_a_multi_extractor_job_may_give_only_the_table_an_image_adapter():
+    """The shared-OCR check compares `x2text` only; the image adapter is
+    `table`'s own and does not have to match anything on the `kv` entry.
+    """
+    both = [
+        {"name": "kv", "keys": _KV_SCHEMA["keys"], "adapters": TABLE_ADAPTERS},
+        {
+            "name": "table",
+            "keys": TABLE_KEYS,
+            "adapters": {**TABLE_ADAPTERS, "image_x2text": IMAGE_X2TEXT},
+        },
+    ]
+    s = SubmitSerializer(data=_data(extractors=json.dumps(both)))
+    assert s.is_valid(), _errs(s)
+    adapters = {e["name"]: e["adapters"] for e in s.validated_data["extractors"]}
+    assert "image_x2text" not in adapters["kv"]
+    assert adapters["table"]["image_x2text"] == IMAGE_X2TEXT
+
+
+# ---------------------------------------------------------------------------
 # `custom_data` substitution, driven through the serializer
 # ---------------------------------------------------------------------------
 class TestCustomDataSubstitutionThroughTheSerializer:

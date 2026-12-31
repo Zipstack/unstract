@@ -1489,6 +1489,59 @@ class TestAgenticTableParamsAndResults:
         ep = dispatcher_instance.dispatch.call_args[0][0].executor_params
         assert ep["extraction_engine"] == expected
 
+    # -- image_x2text_adapter_instance_id forwarding --
+
+    @pytest.mark.parametrize(
+        ("image_adapter", "expected"),
+        [("x2t-image-1", "x2t-image-1"), ("", ""), (None, "")],
+    )
+    @patch(_PATCH_SHIM)
+    @patch(_PATCH_FILE_STORAGE)
+    @patch(_PATCH_PLATFORM_HELPER)
+    @patch(_PATCH_DISPATCHER)
+    def test_image_x2text_adapter_forwarded(
+        self,
+        mock_get_executor_dispatcher,
+        mock_create_ph,
+        mock_get_fs,
+        mock_shim_cls,
+        image_adapter,
+        expected,
+        base_params,
+        mock_fs,
+        mock_platform_helper,
+    ):
+        """The image adapter id passes through; absent (older exports) gives "".
+
+        ``None`` means the key is left out of the settings entirely.
+        """
+        from file_processing.structure_tool_task import (
+            _execute_structure_tool_impl as execute_structure_tool,
+        )
+
+        mock_get_fs.return_value = mock_fs
+        mock_create_ph.return_value = mock_platform_helper
+
+        at_out = self._agentic_output()
+        if image_adapter is not None:
+            at_out["agentic_table_settings"]["image_x2text_adapter_instance_id"] = (
+                image_adapter
+            )
+        mock_platform_helper.get_prompt_studio_tool.return_value = {
+            "tool_metadata": self._tool_metadata_agentic_only([at_out]),
+        }
+
+        dispatcher_instance = create_autospec(PgExecutionDispatcher, instance=True)
+        mock_get_executor_dispatcher.return_value = dispatcher_instance
+        dispatcher_instance.dispatch.return_value = self._make_agentic_result()
+
+        execute_structure_tool(base_params)
+
+        ep = dispatcher_instance.dispatch.call_args[0][0].executor_params
+        assert ep["image_x2text_adapter_instance_id"] == expected
+        # The OCR adapter is unaffected either way.
+        assert ep["x2text_adapter_instance_id"] == "x2t-1"
+
     # -- All-agentic result assembly --
 
     @patch(_PATCH_SHIM)

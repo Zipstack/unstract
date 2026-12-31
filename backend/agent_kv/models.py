@@ -132,7 +132,8 @@ class AgentKVJob(DefaultOrganizationMixin, BaseModel):
     stages = models.JSONField(default=dict, blank=True)
     pages_total = models.IntegerField(null=True, blank=True)
     #: Which platform adapters this run was dispatched with, by role --
-    #: ``{"llm": "<uuid>", "lite_llm": "<uuid>", "x2text": "<uuid>"}``.
+    #: ``{"llm": "<uuid>", "lite_llm": "<uuid>", "x2text": "<uuid>"}``, plus
+    #: ``"image_x2text"`` when a `table` submit named the optional image adapter.
     #:
     #: Recorded because adapter choice is now a per-request, caller-controlled,
     #: COST-BEARING decision (the `table` extractor runs on the submitter's own
