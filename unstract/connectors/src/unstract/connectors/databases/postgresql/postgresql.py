@@ -136,7 +136,7 @@ class PostgreSQL(UnstractDB, PsycoPgHandler):
             if PostgreSQL._password_may_be_misread(url):
                 # The error text may echo the password, so only its code is logged.
                 logger.warning("Connect failed, URL may be misread: %s", exc.pgcode)
-                raise ConnectorError(CONNECT_FAILED_MESSAGE) from None
+                raise ConnectorError(CONNECT_FAILED_MESSAGE, safe_to_show=True) from None
             raise
 
     @staticmethod
@@ -147,7 +147,7 @@ class PostgreSQL(UnstractDB, PsycoPgHandler):
         except (psycopg2.ProgrammingError, UnicodeError) as exc:
             # These echo the URL or its bytes, password included.
             logger.warning("Connection URL could not be parsed: %s", type(exc).__name__)
-            raise ConnectorError(INVALID_URL_MESSAGE) from None
+            raise ConnectorError(INVALID_URL_MESSAGE, safe_to_show=True) from None
 
     @staticmethod
     def _password_may_be_misread(url: str) -> bool:

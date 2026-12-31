@@ -66,7 +66,9 @@ class AdapterTestAndRecordTests(ConnectionCheckTestBase):
         self.assertFalse(row["tested_before_last_change"])
 
     def test_failed_stores_the_text_the_old_endpoint_returns(self, _ctx: Any) -> None:
-        error = SdkError("Incorrect API key provided.", status_code=401)
+        error = SdkError(
+            "Incorrect API key provided.", status_code=401, safe_to_show=True
+        )
         with mock_llm(error=error):
             old = self.call(
                 AdapterViewSet,
@@ -89,6 +91,33 @@ class AdapterTestAndRecordTests(ConnectionCheckTestBase):
         detail = self._detail()
         self.assertEqual(detail["last_test_status"], ConnectionStatus.FAILED)
         self.assertEqual(detail["last_failure_reason"], old_text)
+
+    def test_the_remote_error_text_is_logged_not_returned(self, _ctx: Any) -> None:
+        body = "internal-body-4f1c"
+        # A plain exception too: DRF's handler would return its text.
+        for error in (SdkError(body, status_code=401), RuntimeError(body)):
+            with self.subTest(type(error).__name__), mock_llm(error=error):
+                with self.assertLogs("utils.connection_failure", "ERROR") as logs:
+                    old = self.call(
+                        AdapterViewSet,
+                        "post",
+                        "test",
+                        data={
+                            "adapter_id": self.adapter.adapter_id,
+                            "adapter_type": "LLM",
+                            "adapter_metadata": {
+                                **self.adapter.metadata,
+                                "adapter_name": "llm",
+                            },
+                        },
+                    )
+                    response = self._test()
+
+                self.assertNotIn(body, str(old.data))
+                self.assertIn("Reference: ", str(old.data))
+                self.assertNotIn(body, str(response.data))
+                self.assertNotIn(body, str(self._detail()))
+                self.assertIn(body, logs.output[0])
 
     def test_false_is_failed(self, _ctx: Any) -> None:
         with mock_llm(False):

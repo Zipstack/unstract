@@ -126,6 +126,7 @@ class SharePointFileSystem(AbstractFileSystem):
                         raise ConnectorError(
                             error_msg,
                             treat_as_user_message=True,
+                            safe_to_show=True,
                         )
 
                     logger.info("SharePoint/OneDrive client initialized")
@@ -180,6 +181,7 @@ class SharePointFileSystem(AbstractFileSystem):
                 raise ConnectorError(
                     error_msg,
                     treat_as_user_message=True,
+                    safe_to_show=True,
                 )
             return ctx.users[self.user_email].drive
 
@@ -191,6 +193,7 @@ class SharePointFileSystem(AbstractFileSystem):
         raise ConnectorError(
             error_msg,
             treat_as_user_message=True,
+            safe_to_show=True,
         )
 
     def _normalize_path(self, path: str) -> str:
@@ -438,6 +441,7 @@ class SharePointFS(UnstractFileSystem):
             raise ConnectorError(
                 error_msg,
                 treat_as_user_message=True,
+                safe_to_show=True,
             )
 
         # Lazy initialization

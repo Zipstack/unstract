@@ -15,7 +15,7 @@ from rest_framework import status
 from connection_check.constants import NOT_CONNECTED_REASON, ConnectionStatus
 from connection_check.models import ConnectorTestResult
 from connection_check.tests.base import ConnectionCheckTestBase, mock_connector_kit
-from unstract.connectors.exceptions import ConnectorError
+from unstract.connectors.exceptions import ConnectorError, FSAccessDeniedError
 
 
 GOOGLE_DRIVE_ID = "gdrive|3ac4b966-9136-4261-944a-bdbfc51cd21c"
@@ -61,7 +61,7 @@ class ConnectorTestAndRecordTests(ConnectionCheckTestBase):
         self.assertEqual(detail["last_tested_at"], response.data["tested_at"])
 
     def test_failed_stores_the_text_the_old_endpoint_returns(self) -> None:
-        error = ConnectorError("Access denied to bucket.", treat_as_user_message=True)
+        error = ConnectorError("Access denied to bucket.", safe_to_show=True)
         with mock_connector_kit(error=error):
             old = self.call(
                 ConnectorViewSet,
@@ -81,6 +81,33 @@ class ConnectorTestAndRecordTests(ConnectionCheckTestBase):
         self.assertEqual(response.data["status"], ConnectionStatus.FAILED)
         self.assertEqual(response.data["failure_reason"], old_text)
         self.assertEqual(self._detail()["last_failure_reason"], old_text)
+
+    def test_the_remote_error_text_is_logged_not_returned(self) -> None:
+        body = "internal-body-4f1c"
+        errors = (
+            ConnectorError(body),
+            ConnectorError(body, treat_as_user_message=True),
+            FSAccessDeniedError(body, treat_as_user_message=True),
+            RuntimeError(body),
+        )
+        for error in errors:
+            with self.subTest(type(error).__name__), mock_connector_kit(error=error):
+                with self.assertLogs("utils.connection_failure", "ERROR") as logs:
+                    old = self.call(
+                        ConnectorViewSet,
+                        "post",
+                        "test",
+                        data={
+                            "connector_id": self.connector.connector_id,
+                            "connector_metadata": self.connector.connector_metadata,
+                        },
+                    )
+                    response = self._test()
+
+                self.assertNotIn(body, str(old.data))
+                self.assertIn("Reference: ", str(old.data))
+                self.assertNotIn(body, str(response.data))
+                self.assertIn(body, logs.output[0])
 
     def test_false_is_failed(self) -> None:
         with mock_connector_kit(False):

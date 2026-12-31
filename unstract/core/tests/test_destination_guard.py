@@ -17,6 +17,7 @@ import pytest
 from unstract.core.network import destination
 from unstract.core.network.destination import (
     ALLOWED_HOSTS_ENV,
+    GOOGLE_TOKEN_URI,
     MAX_HOSTS_PER_FIELD,
     MODE_ENV,
     REFUSED_CREDENTIAL_FORMAT,
@@ -27,6 +28,7 @@ from unstract.core.network.destination import (
     REFUSED_LINK_LOCAL_OR_METADATA,
     REFUSED_NONEXISTENT,
     REFUSED_ORACLE_ALIAS,
+    REFUSED_SERVER_PATH,
     REFUSED_TOO_MANY_HOSTS,
     REFUSED_UNIX_SOCKET,
     REFUSED_UNSUPPORTED_TRANSPORT,
@@ -34,9 +36,11 @@ from unstract.core.network.destination import (
     DestinationRefusedError,
     EmptyMeans,
     Mode,
+    ServerPath,
     current_mode,
     find_refusals,
     guard_destinations,
+    pin_google_token_uri,
 )
 from unstract.core.network.ssrf import (
     REFUSED_EMPTY_HOST,
@@ -233,7 +237,7 @@ def test_pg_dsn_refused(dsn, reason):
     "dsn",
     [
         "db.example.com:1521/ORCL",
-        "tcps://db.example.com:1522/svc?wallet_location=/w",
+        "tcps://db.example.com:1522/svc?ssl_server_dn_match=true",
         "(DESCRIPTION=(ADDRESS=(PROTOCOL=TCP)(HOST=db.example.com)(PORT=1521))"
         "(CONNECT_DATA=(SERVICE_NAME=x)))",
     ],
@@ -322,7 +326,7 @@ def test_gcp_credentials_other_than_a_service_account_key_are_refused(creds):
 @pytest.mark.parametrize(
     "value",
     [
-        # A key's token_uri is phase 2 (UN-4717).
+        # Not judged: pin_google_token_uri replaces it where the key is used.
         json.dumps({"type": "service_account", "token_uri": "http://10.0.0.5"}),
         {"type": "service_account"},
         "",
@@ -1854,3 +1858,110 @@ def test_enforce_still_refuses_a_socket_path_beside_a_host():
 def test_url_whitespace_is_dropped_as_urllib_does(monkeypatch, mode, url):
     _set_mode(monkeypatch, mode)
     assert _refused_reasons({"v": url}, K.URL) == [REFUSED_LINK_LOCAL_OR_METADATA]
+
+
+# --------------------------------------------------------------------------- #
+# Directories on the server
+# --------------------------------------------------------------------------- #
+
+WALLET = {"wallet_location": ServerPath("/opt/wallet")}
+
+
+@pytest.mark.parametrize("value", [None, "", "/opt/wallet"])
+def test_the_default_directory_is_allowed(value):
+    assert reasons({"wallet_location": value}, WALLET) == []
+
+
+@pytest.mark.parametrize("value", ["/etc", "/opt/wallet/../../etc", "/opt/wallet/", 5])
+def test_any_other_directory_is_refused(value):
+    assert reasons({"wallet_location": value}, WALLET) == [
+        ("wallet_location", REFUSED_SERVER_PATH)
+    ]
+
+
+# Each form was seen to override the wallet_location argument of oracledb 2.4.0,
+# except the last three, which later drivers accept.
+@pytest.mark.parametrize(
+    "dsn",
+    [
+        "tcps://db.example.com:1522/svc?wallet_location=/etc",
+        "tcps://db.example.com:1522/svc?WALLET_LOCATION=/etc",
+        "tcps://db.example.com:1522/svc?my_wallet_directory=/etc",
+        "(DESCRIPTION=(ADDRESS=(PROTOCOL=tcps)(HOST=db.example.com)(PORT=1522))"
+        "(CONNECT_DATA=(SERVICE_NAME=x))(SECURITY=( MY_WALLET_DIRECTORY = /etc)))",
+        "tcps://db.example.com:1522/svc?pyo.wallet_location=/etc",
+        "tcps://db.example.com:1522/svc?wallet%5flocation=/etc",
+        "tcps://db.example.com:1522/svc?pyo.config_dir=/etc",
+    ],
+)
+def test_a_directory_named_in_an_oracle_dsn_is_refused(dsn):
+    assert reasons({"dsn": dsn}, {"dsn": K.ORACLE_DSN}) == [("dsn", REFUSED_SERVER_PATH)]
+
+
+@pytest.mark.parametrize("mode", NON_ENFORCING)
+def test_directories_are_not_refused_outside_enforce(monkeypatch, caplog, mode):
+    if mode is None:
+        monkeypatch.delenv(MODE_ENV, raising=False)
+    else:
+        monkeypatch.setenv(MODE_ENV, mode)
+    with caplog.at_level(logging.WARNING):
+        guard_destinations({"wallet_location": "/etc"}, WALLET, subject="connector x")
+    assert (REFUSED_SERVER_PATH in caplog.text) is (mode == "report")
+
+
+def test_the_directory_message_names_the_field(monkeypatch):
+    monkeypatch.setenv(MODE_ENV, "enforce")
+    with pytest.raises(DestinationRefusedError, match="'wallet_location' names a dir"):
+        guard_destinations({"wallet_location": "/etc"}, WALLET, subject="connector x")
+
+
+# --------------------------------------------------------------------------- #
+# The token_uri of a Google key
+# --------------------------------------------------------------------------- #
+
+KEY = {"type": "service_account", "client_email": "a@b.c"}
+
+
+@pytest.mark.parametrize(
+    "token_uri",
+    [
+        "http://169.254.169.254/token",
+        "https://accounts.google.com/o/oauth2/token",
+        GOOGLE_TOKEN_URI,
+    ],
+)
+def test_token_uri_is_pinned_in_enforce(monkeypatch, token_uri):
+    monkeypatch.setenv(MODE_ENV, "enforce")
+    key = {**KEY, "token_uri": token_uri}
+    expected = {**KEY, "token_uri": GOOGLE_TOKEN_URI}
+    assert pin_google_token_uri(key) == expected
+    assert key["token_uri"] == token_uri  # the caller's settings are untouched
+    pinned = pin_google_token_uri(json.dumps(key))
+    assert isinstance(pinned, str) and json.loads(pinned) == expected
+
+
+def test_the_last_of_a_repeated_token_uri_does_not_survive(monkeypatch):
+    monkeypatch.setenv(MODE_ENV, "enforce")
+    text = (
+        '{"type": "service_account", "token_uri": "https://a.example", '
+        '"token_uri": "http://10.0.0.5"}'
+    )
+    assert "10.0.0.5" not in pin_google_token_uri(text)
+
+
+@pytest.mark.parametrize("mode", NON_ENFORCING)
+def test_token_uri_is_kept_outside_enforce(monkeypatch, mode):
+    if mode is None:
+        monkeypatch.delenv(MODE_ENV, raising=False)
+    else:
+        monkeypatch.setenv(MODE_ENV, mode)
+    key = {**KEY, "token_uri": "https://sts.corp.example/token"}
+    assert pin_google_token_uri(key) is key
+
+
+@pytest.mark.parametrize(
+    "value", [None, "", "/path/key.json", "[1]", 5, '{"type": "external_account"}']
+)
+def test_what_is_not_a_service_account_key_is_left_for_the_guard(monkeypatch, value):
+    monkeypatch.setenv(MODE_ENV, "enforce")
+    assert pin_google_token_uri(value) == value

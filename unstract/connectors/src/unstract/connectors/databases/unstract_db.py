@@ -92,7 +92,10 @@ class UnstractDB(UnstractConnector, ABC):
         try:
             self.get_engine()
         except Exception as e:
-            raise ConnectorError(f"Error while connecting to DB: {str(e)}") from e
+            raise ConnectorError(
+                f"Error while connecting to DB: {str(e)}",
+                safe_to_show=getattr(e, "safe_to_show", False),
+            ) from e
         return True
 
     def execute(self, query: str, params: Any = None) -> Any:

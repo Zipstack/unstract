@@ -62,24 +62,23 @@ class TestAdapterError(APIException):
 
     def __init__(
         self,
-        sdk_err: SdkError,
-        detail: str | None = None,
+        error: Exception,
+        message: str,
         code: str | None = None,
         adapter_name: str | None = None,
     ):
-        if sdk_err.status_code:
+        status_code = error.status_code if isinstance(error, SdkError) else None
+        if status_code:
             # Provider 401 (e.g. bad API key for OpenAI) must not be
             # forwarded — the frontend treats 401 as session expiry
             # and logs the user out.
-            if sdk_err.status_code == 401:
+            if status_code == 401:
                 logger.info("Remapping provider status code 401 to 400")
                 self.status_code = 400
             else:
-                self.status_code = sdk_err.status_code
-        if detail is None:
-            adapter_name = f"'{adapter_name}'" if adapter_name else "adapter"
-            detail = f"Error testing {adapter_name}. {str(sdk_err)}"
-        super().__init__(detail, code)
+                self.status_code = status_code
+        adapter_name = f"'{adapter_name}'" if adapter_name else "adapter"
+        super().__init__(f"Error testing {adapter_name}. {message}", code)
 
 
 class TestAdapterInputError(APIException):

@@ -146,7 +146,8 @@ class SftpFS(UnstractFileSystem):
         if not is_dir:
             raise ConnectorError(
                 "Unable to connect to SFTP server, "
-                "please check the connection settings."
+                "please check the connection settings.",
+                safe_to_show=True,
             )
         return True
 

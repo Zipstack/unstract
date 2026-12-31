@@ -152,6 +152,7 @@ class GoogleDriveFS(UnstractFileSystem):
                         )
                         raise FSAccessDeniedError(
                             user_message,
+                            safe_to_show=True,
                             treat_as_user_message=True,
                         ) from e
 
@@ -273,7 +274,8 @@ class GoogleDriveFS(UnstractFileSystem):
         if not is_dir:
             raise ConnectorError(
                 "Unable to connect to Google Drive, "
-                "please check the connection settings."
+                "please check the connection settings.",
+                safe_to_show=True,
             )
         return True
 

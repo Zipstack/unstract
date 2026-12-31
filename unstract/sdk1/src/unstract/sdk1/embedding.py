@@ -104,7 +104,8 @@ class Embedding:
             self.adapter = adapters[self._adapter_id][Common.MODULE]
         except KeyError as e:
             raise SdkError(
-                "Embedding adapter not supported: " + adapter_id or adapter_instance_id
+                "Embedding adapter not supported: " + adapter_id or adapter_instance_id,
+                safe_to_show=True,
             ) from e
 
         # Before the test embedding below is sent: refuse an internal
@@ -126,7 +127,8 @@ class Embedding:
             self.kwargs.pop("embed_batch_size", None)
         except (ValidationError, ValueError) as e:
             raise SdkError(
-                f"Invalid embedding adapter metadata for {self._get_adapter_info()}: {e}"
+                f"Invalid embedding adapter metadata for {self._get_adapter_info()}: {e}",
+                safe_to_show=True,
             ) from e
 
         # Again on what LiteLLM will be given, which can name the destination

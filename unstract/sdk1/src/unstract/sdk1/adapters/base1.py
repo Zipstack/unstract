@@ -13,7 +13,12 @@ if TYPE_CHECKING:
     from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
-from unstract.core.network.destination import Declaration, Mode, current_mode
+from unstract.core.network.destination import (
+    Declaration,
+    Mode,
+    current_mode,
+    pin_google_token_uri,
+)
 from unstract.sdk1.adapters.constants import AdapterDocs, Common
 from unstract.sdk1.adapters.enums import AdapterTypes
 
@@ -889,6 +894,10 @@ class VertexAILLMParameters(BaseChatCompletionParameters):
         """Map user-facing field names to litellm's vertex_* parameter names."""
         if "json_credentials" in metadata and not metadata.get("vertex_credentials"):
             metadata["vertex_credentials"] = metadata["json_credentials"]
+        if metadata.get("vertex_credentials"):
+            metadata["vertex_credentials"] = pin_google_token_uri(
+                metadata["vertex_credentials"]
+            )
         if "project" in metadata and not metadata.get("vertex_project"):
             metadata["vertex_project"] = metadata["project"]
         loc = metadata.get("location")

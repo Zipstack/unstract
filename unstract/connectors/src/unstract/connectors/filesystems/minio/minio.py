@@ -165,6 +165,7 @@ class MinioFS(UnstractFileSystem):
         if self._REQUIRES_BUCKET and not self.bucket:
             raise ConnectorError(
                 "A bucket must be configured for this connector.",
+                safe_to_show=True,
                 treat_as_user_message=True,
             )
         client_kwargs = {}

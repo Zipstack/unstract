@@ -138,6 +138,7 @@ class LocalStorageFS(UnstractFileSystem):
         if not is_dir:
             raise ConnectorError(
                 "Unable to connect to local storage, "
-                "please check the connection settings."
+                "please check the connection settings.",
+                safe_to_show=True,
             )
         return True
