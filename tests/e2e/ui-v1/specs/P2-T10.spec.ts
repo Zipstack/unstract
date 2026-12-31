@@ -3,8 +3,8 @@
  * demo page (`/:orgName/v1-demo`, registered in the E2E image), against the
  * real search API, by keyboard only.
  *
- * The shell passes the registry's own resolver, and no v1 page is declared
- * yet, so every result is shown greyed out ("Can't be opened yet") and Enter
+ * The shell passes the registry's own resolver, and no Document Studio page
+ * is declared yet, so every result is shown greyed out ("Can't be opened yet") and Enter
  * opens nothing. Opening a row is covered by the panel's unit tests. This
  * flips once PAGES (app/registry/entries.ts) declares a page whose v1 routes
  * include `/:orgName/workflows/:id`.

@@ -1,8 +1,8 @@
 """Adapters and connectors are checked for internal destinations on save.
 
 The guard itself is tested in unstract-core; these tests pin that the save
-paths call it, map a refusal to a 400 on the metadata field, and change
-nothing while the guard is off.
+paths call it, map a refusal to a 400 on the metadata field, and, while the
+guard is off, refuse only link-local and metadata destinations.
 """
 
 from __future__ import annotations
@@ -273,17 +273,55 @@ def test_unreadable_metadata_is_replaced_and_the_new_one_checked(monkeypatch, or
             serializer.to_internal_value(dict(PRIVATE_ADAPTER))
 
 
-class _MustNotRead(SimpleNamespace):
-    @property
-    def metadata(self) -> dict:
-        raise AssertionError("the stored metadata was read with the guard off")
+# --- Link-local and metadata destinations are refused with the guard off --- #
+
+LINK_LOCAL_URL = "http://169.254.169.254"
+LINK_LOCAL_ADAPTER = {
+    AdapterKeys.ADAPTER_ID: OLLAMA_LLM,
+    AdapterKeys.ADAPTER_METADATA: {"model": "llama3", "base_url": LINK_LOCAL_URL},
+}
+LINK_LOCAL_CONNECTOR = {**PRIVATE_CONNECTOR, "host": "169.254.169.254"}
 
 
-def test_the_guard_off_reads_no_stored_metadata(monkeypatch, org):
+def test_adapter_save_refuses_a_link_local_destination_while_off(monkeypatch, org):
     monkeypatch.delenv(MODE_ENV, raising=False)
-    serializer = AdapterInstanceSerializer(instance=_MustNotRead(adapter_id=OLLAMA_LLM))
+    with pytest.raises(ValidationError) as exc:
+        _adapter_internal_value(LINK_LOCAL_ADAPTER)
+    assert "base_url" in str(exc.value.detail[AdapterKeys.ADAPTER_METADATA])
+
+
+def test_connector_save_refuses_a_link_local_destination_while_off(monkeypatch, org):
+    monkeypatch.delenv(MODE_ENV, raising=False)
+    with pytest.raises(ValidationError) as exc:
+        _save_connector(None, dict(LINK_LOCAL_CONNECTOR))
+    assert CIKey.CONNECTOR_METADATA in exc.value.detail
+
+
+def test_an_adapter_type_change_checks_the_stored_metadata_while_off(monkeypatch, org):
+    monkeypatch.delenv(MODE_ENV, raising=False)
+    serializer = AdapterInstanceSerializer(
+        instance=SimpleNamespace(
+            adapter_id="openai|x",
+            adapter_type="LLM",
+            metadata={"base_url": LINK_LOCAL_URL, "model": "m"},
+        )
+    )
+    with (
+        patch.object(AdapterInstanceSerializer, "_reject_type_mismatch"),
+        pytest.raises(ValidationError),
+    ):
+        serializer.validate({AdapterKeys.ADAPTER_ID: OLLAMA_LLM})
+
+
+def test_a_rename_of_a_stored_link_local_adapter_is_not_rechecked(monkeypatch, org):
+    # As in enforce: the run-time check still refuses it.
+    monkeypatch.delenv(MODE_ENV, raising=False)
+    serializer = AdapterInstanceSerializer(
+        instance=_stored_adapter(LINK_LOCAL_ADAPTER[AdapterKeys.ADAPTER_METADATA])
+    )
     with patch(
         "adapter_processor_v2.serializers.validate_image_output_allowed",
         return_value=None,
     ):
-        serializer.to_internal_value(dict(PRIVATE_ADAPTER))
+        data = serializer.to_internal_value(dict(LINK_LOCAL_ADAPTER))
+    assert AdapterKeys.ADAPTER_METADATA_B in data

@@ -102,6 +102,13 @@ class TestPgQueueClientUnit:
         _, params = cur.execute.call_args.args
         assert params[3] == 9
 
+    def test_send_with_a_countdown_schedules_the_row(self):
+        conn, cur = _mock_conn(fetchone=(1,))
+        PgQueueClient(conn=conn).send("q1", {"a": 1}, countdown=45)
+        sql, params = cur.execute.call_args.args
+        assert "'scheduled'" in sql
+        assert params[-1] == 45
+
     @pytest.mark.parametrize("bad", [0, -1, 11, 99])
     def test_send_rejects_out_of_range_priority(self, bad):
         # An out-of-range priority would silently jump/sink the row in the
@@ -617,6 +624,17 @@ class TestPgQueueClientIntegration:
         assert msgs[0].queue_name == queue_name
         assert client.delete(msg_id) is True
         assert client.read(queue_name, vt_seconds=30, qty=10) == []  # gone
+
+    def test_a_countdown_hides_the_row_until_it_is_due(self, pg_conn, queue_name):
+        client = PgQueueClient(conn=pg_conn)
+        later = client.send(queue_name, {"n": 1}, countdown=3600)
+        due = client.send(queue_name, {"n": 2}, countdown=0.01)
+        assert client.read(queue_name, vt_seconds=30, qty=10) == []
+        time.sleep(0.05)
+        promote_due_scheduled(pg_conn)
+        got = [m.msg_id for m in client.read(queue_name, vt_seconds=30, qty=10)]
+        assert got == [due]
+        assert client.delete(later) is True
 
     def test_send_repairs_a_nul_instead_of_failing_the_enqueue(
         self, pg_conn, queue_name

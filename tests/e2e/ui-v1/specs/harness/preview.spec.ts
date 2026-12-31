@@ -32,6 +32,7 @@ const TARGET_KEYS: PageKey[] = [
     (_, i) => `UN${String(i + 1).padStart(2, "0")}`,
   ),
   ...Array.from({ length: 7 }, (_, i) => `LW0${i + 1}`),
+  ...Array.from({ length: 7 }, (_, i) => `AH0${i + 1}`),
 ] as PageKey[];
 
 /** A valid page key no page has declared yet, chosen at run time. */
