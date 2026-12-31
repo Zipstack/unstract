@@ -129,6 +129,11 @@ class PipelineSerializer(IntegrityErrorMixin, AuditSerializer):
         if not cron_string:
             return None
 
+        if len(cron_string.split()) != 5:
+            raise serializers.ValidationError(
+                "Enter five fields: minute, hour, day of month, month, day of week."
+            )
+
         try:
             croniter(cron_string)
         except Exception as error:
