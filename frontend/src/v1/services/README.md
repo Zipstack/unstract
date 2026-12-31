@@ -9,6 +9,7 @@ or error handling.
 | File | Holds |
 | --- | --- |
 | `http.ts` | `http`, the HTTP client every service uses, and `orgPath()`; `createHttpClient({ expiresSession: false })` makes one whose 401 means signed out (`session.ts`'s session read). Adds `X-CSRFToken` (from the `csrftoken` cookie) to same-origin POST, PUT, PATCH and DELETE, and a new `X-Request-ID` to every request; rejects with an `ApiError`; treats the auth middleware's 401 as session expiry, once per page load, so concurrent 401s redirect once. Who may import it: the Data layer section of `src/v1/README.md`. |
+| `httpAdapter.ts` | `wrapHttpAdapter()`, exported by `@v1`: a cloud plugin puts a step (a sign-in of its own) before every request. |
 | `context.ts` | What the client takes from the session: `setOrganizationId()` (the org `orgPath()` uses) and `onSessionExpired()` (default: v0's `/api/v1/logout` redirect; a handler must leave the page, and one that throws or rejects falls back to the default). `RouteGate` sets the organisation and `V1App` the expiry handler. `whenSessionExpired()` tells other code the page is leaving. |
 | `session.ts` | `loadSession()` (the page load's session), `signOut()` and `signOutAndLeave()`. |
 | `errors.ts` | `ApiError`, `toApiError()`, `isCancelled()`, `mapFieldErrors()`. |

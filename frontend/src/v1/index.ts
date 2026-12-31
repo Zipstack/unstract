@@ -21,6 +21,7 @@ export {
   clearBrowserStorage,
   clearUserLocalStorage,
 } from "@v1/lib/browserStorage";
+export { wrapHttpAdapter } from "@v1/services/httpAdapter";
 export {
   followRefusalLogout,
   signOutWhenSignedOutElsewhere,

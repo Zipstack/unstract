@@ -5,6 +5,7 @@ import axios, {
 } from "axios";
 import { currentOrganizationId, expireSession } from "./context";
 import { REQUEST_ID_HEADER, toApiError } from "./errors";
+import { wrappedAdapter } from "./httpAdapter";
 
 // The one HTTP client for v1 and its backend paths; lint:v1 limits who may import it (scripts/check-v1.mjs).
 
@@ -78,6 +79,13 @@ function addHeaders(
   return config;
 }
 
+const throughWrappedAdapter = (
+  config: InternalAxiosRequestConfig,
+): InternalAxiosRequestConfig => {
+  config.adapter = wrappedAdapter(axios.getAdapter(config.adapter));
+  return config;
+};
+
 export type HttpClientOptions = Readonly<{
   /** False for a call whose 401 means "signed out" rather than an expired session. Default true. */
   expiresSession?: boolean;
@@ -90,6 +98,7 @@ export function createHttpClient({
   const client = axios.create();
   let expired = false;
   client.interceptors.request.use(addHeaders);
+  client.interceptors.request.use(throughWrappedAdapter);
   client.interceptors.response.use(undefined, (error: unknown) => {
     if (isCancel(error)) {
       return Promise.reject(error);
