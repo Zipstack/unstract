@@ -24,14 +24,16 @@ export type DocumentWork = Readonly<{
   unlisted: readonly string[];
   /** Ids asked to index that have not finished. */
   indexing: ReadonlySet<string>;
+  /** The last save of the shown document; the next one waits for it. */
+  saving: Promise<void>;
 }>;
 
 const stores = new WeakMap<QueryClient, Map<string, StoreApi<DocumentWork>>>();
 
 /**
- * A tool's uploads and index tasks. They go on when the Documents tab closes,
- * so they live beside the query cache: a panel that opens again shows them,
- * and refuses the names still queued.
+ * A tool's uploads, index tasks and selection saves. They go on when the
+ * workspace closes, so they live beside the query cache: opened again, it shows
+ * them, refuses the names still queued and saves in order.
  */
 export function documentWork(
   queryClient: QueryClient,
@@ -47,6 +49,7 @@ export function documentWork(
     uploads: [],
     unlisted: [],
     indexing: new Set<string>(),
+    saving: Promise.resolve(),
   }));
   tools.set(toolId, store);
   return store;

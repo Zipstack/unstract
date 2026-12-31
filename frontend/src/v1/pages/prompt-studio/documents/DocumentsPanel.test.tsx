@@ -701,8 +701,6 @@ describe("parse failure", () => {
       end(taskCompleted);
       await wait(5_000);
       await waitFor(() => expect(textIsStale()).toBe(true));
-      // The list shows no change, so it is read again before the row settles.
-      await wait(15_000);
       expect(await screen.findByText("Parsed")).toBeInTheDocument();
       expect(screen.getByRole("button", again)).toBeEnabled();
     });
@@ -719,6 +717,63 @@ describe("parse failure", () => {
       setRows([amex({ status: "failed", reason: "no text" })]);
       await wait(5_000);
       expect(await screen.findByRole("alert")).toHaveTextContent("no text");
+    });
+
+    it("waits for a result the list is slow to show", async () => {
+      const setRows = serveList([amex({ status: "pending" })]);
+      const end = serveIndexTask();
+      const { user } = renderPanel(clocked);
+      await user.click(await screen.findByRole("button", again));
+      expect(await screen.findByText("Processing")).toBeInTheDocument();
+      end(taskCompleted);
+      await wait(60_000);
+      expect(screen.getByText("Processing")).toBeInTheDocument();
+      setRows([amex({ status: "indexed" })]);
+      await wait(6_000);
+      expect(await screen.findByText("Parsed")).toBeInTheDocument();
+    });
+
+    it("settles when the document fails again for the same reason", async () => {
+      serveList([amex({ status: "failed", reason: "no text" })]);
+      const end = serveIndexTask();
+      const { user } = renderPanel(clocked);
+      await user.click(await screen.findByRole("button", again));
+      expect(await screen.findByText("Processing")).toBeInTheDocument();
+      end(() => HttpResponse.json({ status: "failed" }, { status: 500 }));
+      await wait(20_000);
+      expect(await screen.findByRole("alert")).toHaveTextContent("no text");
+    });
+
+    it("gives up on a status read that never answers, and asks again", async () => {
+      const giveUp: AbortController[] = [];
+      const timeout = vi
+        .spyOn(AbortSignal, "timeout")
+        .mockImplementation(() => {
+          const controller = new AbortController();
+          giveUp.push(controller);
+          return controller.signal;
+        });
+      const setRows = serveList([amex({ status: "pending" })]);
+      serveIndexTask();
+      let asked = 0;
+      mockApi(
+        http.get(TASK, async () => {
+          asked += 1;
+          if (asked === 1) {
+            await new Promise(() => undefined);
+          }
+          return taskCompleted();
+        }),
+      );
+      const { user } = renderPanel(clocked);
+      await user.click(await screen.findByRole("button", again));
+      await wait(6_000);
+      await waitFor(() => expect(asked).toBe(1));
+      setRows([amex({ status: "indexed" })]);
+      giveUp.at(-1)?.abort();
+      await wait(6_000);
+      expect(await screen.findByText("Parsed")).toBeInTheDocument();
+      timeout.mockRestore();
     });
 
     it("asks again after an error that does not name the task's state", async () => {

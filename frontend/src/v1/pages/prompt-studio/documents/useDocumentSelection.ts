@@ -1,10 +1,11 @@
-import { useMutation } from "@tanstack/react-query";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { notify } from "@v1/lib/notify";
 import {
   type DocumentRef,
   selectToolDocument,
 } from "@v1/services/promptDocuments";
 import { useCallback, useRef, useState } from "react";
+import { documentWork } from "./documentWork";
 
 export type DocumentSelection = Readonly<{
   selectedId: string | null;
@@ -87,7 +88,7 @@ export function useDocumentSelection(
   } else if (!current.chosen && held.current.id !== saved) {
     held.current = { ...held.current, id: saved };
   }
-  const queue = useRef<Promise<void>>(Promise.resolve());
+  const work = documentWork(useQueryClient(), toolId);
   const { mutateAsync } = useMutation({
     mutationFn: ({
       signal,
@@ -103,7 +104,7 @@ export function useDocumentSelection(
 
   const save = useCallback(
     (documentId: string | null) => {
-      queue.current = queue.current.then(async () => {
+      const saving = work.getState().saving.then(async () => {
         if (shown.current !== documentId) {
           return;
         }
@@ -125,8 +126,9 @@ export function useDocumentSelection(
           }
         }
       });
+      work.setState({ saving });
     },
-    [mutateAsync, saveTimeoutMs, show, toolId],
+    [mutateAsync, saveTimeoutMs, show, toolId, work],
   );
 
   const select = useCallback(

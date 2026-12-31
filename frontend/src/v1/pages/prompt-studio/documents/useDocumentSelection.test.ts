@@ -117,6 +117,24 @@ it("saves one choice at a time, so the server ends on the last one", async () =>
   expect(result.current.selectedId).toBe("d");
 });
 
+it("saves in order when the workspace closes and opens again", async () => {
+  const saves = serveSaves();
+  const first = renderHookV1(() => useDocumentSelection(TOOL_ID, "a"));
+  act(() => first.result.current.select("b"));
+  await waitFor(() => expect(saves).toHaveLength(1));
+  first.unmount();
+  const { result } = renderHookV1(() => useDocumentSelection(TOOL_ID, "a"), {
+    queryClient: first.queryClient,
+  });
+  act(() => result.current.select("c"));
+  await delay(20);
+  // Sent now, "c" could be stored before "b".
+  expect(saves).toHaveLength(1);
+  saves[0]?.answer(200);
+  await waitFor(() => expect(saves.map((s) => s.output)).toEqual(["b", "c"]));
+  saves[1]?.answer(200);
+});
+
 it("never goes back to a removed document when saving the next one fails", async () => {
   const saves = serveSaves();
   const { result } = renderHookV1(() => useDocumentSelection(TOOL_ID, "a"));

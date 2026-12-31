@@ -12,18 +12,25 @@ import {
   type PromptDocument,
   promptDocumentKeys,
   promptDocumentQueries,
+  type TaskStatus,
 } from "@v1/services/promptDocuments";
 import { useCallback } from "react";
 import { useStore } from "zustand";
 import { defaultIndexStatus } from "./documentFacts";
 import { documentWork } from "./documentWork";
 
-/** How often an index task's status is read. */
 export const INDEX_POLL_MS = 5000;
 /** A task with no end after this is given up: the backend's own limit for one is an hour. */
 export const INDEX_LIMIT_MS = 60 * 60_000;
-/** Reads of the list after a task ends: its new state is written just after. */
-const RESULT_READS = 3;
+/** A status or list read that has not answered by then is given up. */
+const READ_TIMEOUT_MS = 30_000;
+/**
+ * Reads of the list after a task ends. A separate job writes the document's
+ * new state, so the list is read until it shows the result, for two minutes.
+ */
+const RESULT_READS = 24;
+/** Enough when the list may have nothing new to show. */
+const UNCHANGED_READS = 3;
 
 export type Indexing = Readonly<{
   /** Ids asked to index in this page load that have not finished. */
@@ -31,8 +38,8 @@ export type Indexing = Readonly<{
   request: (document: PromptDocument) => void;
 }>;
 
-const pause = () =>
-  new Promise<void>((resolve) => setTimeout(resolve, INDEX_POLL_MS));
+const pause = (ms: number = INDEX_POLL_MS) =>
+  new Promise<undefined>((resolve) => setTimeout(resolve, ms, undefined));
 
 /** The document's state under the default profile, comparable with ===. */
 function stateOf(document: PromptDocument | undefined): string {
@@ -44,23 +51,48 @@ async function taskEnd(
   toolId: string,
   taskId: string,
   org: string,
-): Promise<void> {
+): Promise<TaskStatus> {
   const deadline = Date.now() + INDEX_LIMIT_MS;
   while (Date.now() < deadline) {
     await pause();
     try {
-      const status = await fetchTaskStatus({ toolId, taskId }, { org });
+      const status = await fetchTaskStatus(
+        { toolId, taskId },
+        { org, signal: AbortSignal.timeout(READ_TIMEOUT_MS) },
+      );
       if (status !== "processing") {
-        return;
+        return status;
       }
     } catch (error) {
       const { kind } = toApiError(error);
       if (kind === "not_found" || kind === "forbidden") {
-        return;
+        break;
       }
       // Anything else says nothing about the task: ask again.
     }
   }
+  return "processing";
+}
+
+/** Whether the list shows how the task ended; a repeated failure may look the same. */
+function showsResult(
+  ended: TaskStatus,
+  before: PromptDocument,
+  now: PromptDocument | undefined,
+  reads: number,
+): boolean {
+  if (now === undefined) {
+    return true;
+  }
+  const status = defaultIndexStatus(now)?.status;
+  if (ended === "completed") {
+    return status === "indexed";
+  }
+  return (
+    stateOf(now) !== stateOf(before) ||
+    (reads >= UNCHANGED_READS &&
+      (ended === "processing" || status === "failed"))
+  );
 }
 
 /** Follows an index task to its end, then refreshes what it may have changed. */
@@ -79,18 +111,18 @@ async function followIndexing(
     documentId,
     view: "EXTRACT",
   });
-  await taskEnd(toolId, await start(), org);
+  const ended = await taskEnd(toolId, await start(), org);
   void queryClient.invalidateQueries({ queryKey: extract });
-  // An index that changes nothing the list shows uses all the reads.
-  for (let read = 0; read < RESULT_READS; read++) {
-    if (read > 0) {
+  for (let reads = 1; reads <= RESULT_READS; reads++) {
+    if (reads > 1) {
       await pause();
     }
-    const rows = await queryClient
-      .fetchQuery({ ...list, staleTime: 0 })
-      .catch(() => undefined);
+    const rows = await Promise.race([
+      queryClient.fetchQuery({ ...list, staleTime: 0 }).catch(() => undefined),
+      pause(READ_TIMEOUT_MS),
+    ]);
     const now = rows?.find((row) => row.document_id === documentId);
-    if (rows && stateOf(now) !== stateOf(document)) {
+    if (rows && showsResult(ended, document, now, reads)) {
       return;
     }
   }
@@ -107,7 +139,11 @@ export function useIndexing(toolId: string): Indexing {
   const work = documentWork(queryClient, toolId);
   const ids = useStore(work, (state) => state.indexing);
   const { mutateAsync } = useMutation({
-    mutationFn: (params: DocumentRef) => indexPromptDocument(params),
+    // The row stays busy until it answers, so it must not wait for ever.
+    mutationFn: (params: DocumentRef) =>
+      indexPromptDocument(params, {
+        signal: AbortSignal.timeout(INDEX_LIMIT_MS),
+      }),
   });
 
   const request = useCallback(
