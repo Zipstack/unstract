@@ -849,6 +849,12 @@ class InternalAPIClient(CachedAPIClientMixin):
         # Convert to FileBatchResponse for type safety
         return FileBatchResponse.from_api_response(response)
 
+    def check_scheduled_run(
+        self, pipeline_id: str | UUID, organization_id: str | None = None
+    ) -> dict[str, Any]:
+        """Ask the backend whether a triggered run may start."""
+        return self.execution_client.check_scheduled_run(pipeline_id, organization_id)
+
     def update_pipeline_status(
         self,
         pipeline_id: str | UUID,

@@ -254,6 +254,34 @@ def create_or_update_periodic_task(
     # sources the real pipeline_name + ids directly (no positional arg parsing).
 
 
+def disable_if_subscription_lapsed(organization_id: str, pipeline_id: str) -> bool:
+    """Disable the pipeline's schedule if its organization may not run ETLs.
+
+    Returns True when the run must not go ahead, even if disabling failed: the
+    next tick checks again. An error from the check itself propagates, so that a
+    caller never mistakes "could not check" for "lapsed".
+    """
+    try:
+        from pluggable_apps.subscription_v2.subscription_helper import (
+            SubscriptionHelper,
+        )
+    except ModuleNotFoundError:
+        # Subscription module not available (OSS deployment), skip validation
+        return False
+
+    if SubscriptionHelper.validate_etl_run(organization_id):
+        return False
+
+    logger.info(
+        f"Subscription expired for '{organization_id}', disabling pipeline: {pipeline_id}"
+    )
+    try:
+        disable_task(pipeline_id)
+    except Exception as e:
+        logger.warning(f"Failed to disable task: {pipeline_id}. Error: {e}")
+    return True
+
+
 # TODO: Remove unused args with a migration
 @shared_task
 def execute_pipeline_task(
@@ -296,25 +324,8 @@ def execute_pipeline_task_v2(
             f"Executing pipeline: {pipeline_id}, "
             f"workflow: {workflow}, pipeline name: {pipeline_name}"
         )
-        # Check subscription status before ETL run (cloud-specific)
-        try:
-            from pluggable_apps.subscription_v2.subscription_helper import (
-                SubscriptionHelper,
-            )
-
-            if not SubscriptionHelper.validate_etl_run(organization_id):
-                try:
-                    logger.info(
-                        f"Subscription expired for '{organization_id}', "
-                        f"disabling pipeline: {pipeline_id}"
-                    )
-                    disable_task(pipeline_id)
-                except Exception as e:
-                    logger.warning(f"Failed to disable task: {pipeline_id}. Error: {e}")
-                return
-        except ModuleNotFoundError:
-            # Subscription module not available (OSS deployment), skip validation
-            pass
+        if disable_if_subscription_lapsed(organization_id, pipeline_id):
+            return
         PipelineProcessor.update_pipeline(pipeline_id, Pipeline.PipelineStatus.INPROGRESS)
         # Mark the File in file history to avoid duplicate execution
         # only for ETL and TASK execution

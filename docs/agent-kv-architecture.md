@@ -307,9 +307,9 @@ subscription → **402**, nothing dispatched or billed.
 - **Spend reservation.** The gate checks subscription *status*, not budget: an org inside
   a valid subscription can still run unlimited jobs. Unstract enforces no spend
   reservation anywhere, so matching the platform means not inventing one here.
-- **No-subscription-row orgs are admitted**, matching the middleware exactly (and
-  differing from `validate_etl_run`, which denies). A hole in the shared policy rather
-  than in Agent-KV; worth closing for all callers at once.
+- **No-subscription-row orgs are admitted**, matching the middleware exactly.
+  A hole in the shared policy rather than in Agent-KV; worth closing for all callers at
+  once.
 - **Stripe / invoicing** (billing sub-project): not started — turning recorded usage into
   charges.
 

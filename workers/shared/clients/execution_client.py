@@ -745,6 +745,19 @@ class ExecutionAPIClient(BaseAPIClient):
 
     # Pipeline Management Methods for Scheduler Worker
 
+    def check_scheduled_run(
+        self, pipeline_id: str | UUID, organization_id: str | None = None
+    ) -> dict[str, Any]:
+        """Ask the backend whether a triggered run may start.
+
+        The backend disables the schedule when it answers ``run_allowed: false``.
+        """
+        return self.post(
+            f"v1/pipeline/{pipeline_id}/check-scheduled-run/",
+            {},
+            organization_id=organization_id,
+        )
+
     def get_pipeline_data(
         self,
         pipeline_id: str,
