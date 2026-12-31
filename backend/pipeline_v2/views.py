@@ -229,6 +229,11 @@ class PipelineViewSet(
         record_resource_event(request, Action.RESOURCE_CREATED, pipeline_instance)
         return Response(data=serializer.data, status=status.HTTP_201_CREATED)
 
+    def perform_update(self, serializer: serializers.Serializer) -> None:
+        # save() reschedules after writing; roll the row back if scheduling fails.
+        with transaction.atomic():
+            super().perform_update(serializer)
+
     def perform_destroy(self, instance: Pipeline) -> None:
         pipeline_to_remove = str(instance.pk)
         deleted = resource_ref(instance)
