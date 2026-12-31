@@ -1,0 +1,59 @@
+{
+  "title": "AssetFeed Embedding",
+  "type": "object",
+  "required": [
+    "adapter_name",
+    "api_key",
+    "model"
+  ],
+  "properties": {
+    "adapter_name": {
+      "type": "string",
+      "title": "Name",
+      "default": "",
+      "description": "Provide a unique name for this adapter instance. Example: assetfeed-emb-1"
+    },
+    "model": {
+      "type": "string",
+      "title": "Model",
+      "default": "assetfeed/assetfeed-embed-v1",
+      "description": "The embedding model name. See [assetfeed.com/models/embeddings](https://assetfeed.com/models/embeddings)."
+    },
+    "api_key": {
+      "type": "string",
+      "title": "API Key",
+      "format": "password",
+      "description": "Your AssetFeed API key from [assetfeed.com/api-keys](https://assetfeed.com/api-keys)."
+    },
+    "dimensions": {
+      "type": "number",
+      "enum": [1024, 512, 256],
+      "title": "Dimensions",
+      "default": 1024,
+      "description": "Size of the returned vectors: 1024, 512 or 256."
+    },
+    "api_base": {
+      "type": "string",
+      "format": "uri",
+      "title": "API Base",
+      "default": "https://api.assetfeed.com/api/v1/models",
+      "description": "AssetFeed models API endpoint. Pre-filled with the default."
+    },
+    "max_retries": {
+      "type": "number",
+      "minimum": 0,
+      "multipleOf": 1,
+      "title": "Max Retries",
+      "default": 3,
+      "description": "The maximum number of times to retry a request if it fails."
+    },
+    "timeout": {
+      "type": "number",
+      "minimum": 0,
+      "multipleOf": 1,
+      "title": "Timeout",
+      "default": 240,
+      "description": "Timeout in seconds"
+    }
+  }
+}
