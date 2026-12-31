@@ -701,6 +701,8 @@ describe("parse failure", () => {
       end(taskCompleted);
       await wait(5_000);
       await waitFor(() => expect(textIsStale()).toBe(true));
+      // The list shows no change, so it is read again before the row settles.
+      await wait(15_000);
       expect(await screen.findByText("Parsed")).toBeInTheDocument();
       expect(screen.getByRole("button", again)).toBeEnabled();
     });
@@ -731,6 +733,45 @@ describe("parse failure", () => {
       setRows([amex({ status: "indexed" })]);
       await wait(6_000);
       expect(await screen.findByText("Parsed")).toBeInTheDocument();
+    });
+
+    it("shows a failure whose task counts as completed", async () => {
+      const setRows = serveList([amex({ status: "pending" })]);
+      const end = serveIndexTask();
+      const { user } = renderPanel(clocked);
+      await user.click(await screen.findByRole("button", again));
+      expect(await screen.findByText("Processing")).toBeInTheDocument();
+      setRows([amex({ status: "failed", reason: "no text" })]);
+      end(taskCompleted);
+      await wait(6_000);
+      expect(await screen.findByRole("alert")).toHaveTextContent("no text");
+    });
+
+    it("picks up a late result after the row has settled", async () => {
+      const setRows = serveList([amex({ status: "failed", reason: "old" })]);
+      const end = serveIndexTask();
+      const { user } = renderPanel(clocked);
+      await user.click(await screen.findByRole("button", again));
+      expect(await screen.findByText("Processing")).toBeInTheDocument();
+      end(taskCompleted);
+      await wait(20_000);
+      expect(await screen.findByRole("alert")).toHaveTextContent("old");
+      setRows([amex({ status: "failed", reason: "new" })]);
+      await wait(20_000);
+      expect(await screen.findByRole("alert")).toHaveTextContent("new");
+    });
+
+    it("says so when no result arrives", async () => {
+      serveList([amex({ status: "pending" })]);
+      const end = serveIndexTask();
+      const { user } = renderPanel(clocked);
+      await user.click(await screen.findByRole("button", again));
+      end(taskCompleted);
+      await wait(150_000);
+      expect(shown.map((toast) => toast.title)).toEqual([
+        "No index result for amex_jan_2026.pdf yet",
+      ]);
+      expect(screen.queryByText("Processing")).not.toBeInTheDocument();
     });
 
     it("settles when the document fails again for the same reason", async () => {

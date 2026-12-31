@@ -3,6 +3,7 @@ import {
   useMutation,
   useQueryClient,
 } from "@tanstack/react-query";
+import { notify } from "@v1/lib/notify";
 import { currentOrganizationId } from "@v1/services/context";
 import { toApiError } from "@v1/services/errors";
 import {
@@ -12,7 +13,6 @@ import {
   type PromptDocument,
   promptDocumentKeys,
   promptDocumentQueries,
-  type TaskStatus,
 } from "@v1/services/promptDocuments";
 import { useCallback } from "react";
 import { useStore } from "zustand";
@@ -24,11 +24,12 @@ export const INDEX_POLL_MS = 5000;
 export const INDEX_LIMIT_MS = 60 * 60_000;
 const READ_TIMEOUT_MS = 30_000;
 /**
- * Reads of the list after a task ends. A separate job writes the document's
- * new state, so the list is read until it shows the result, for two minutes.
+ * Reads of the list after a task ends, over two minutes. A separate job writes
+ * the document's new state, a failed one too: the task's own status does not
+ * tell them apart.
  */
 const RESULT_READS = 24;
-/** Enough when the list may have nothing new to show. */
+/** Reads before the row settles when the result may look like the old state. */
 const UNCHANGED_READS = 3;
 
 export type Indexing = Readonly<{
@@ -46,11 +47,12 @@ function stateOf(document: PromptDocument | undefined): string {
   return JSON.stringify([status?.status, status?.failure_reason]);
 }
 
-async function taskEnd(
+/** Whether the task ended; false when that cannot be learnt. */
+async function taskEnded(
   toolId: string,
   taskId: string,
   org: string,
-): Promise<TaskStatus> {
+): Promise<boolean> {
   const deadline = Date.now() + INDEX_LIMIT_MS;
   while (Date.now() < deadline) {
     await pause();
@@ -60,7 +62,7 @@ async function taskEnd(
         { org, signal: AbortSignal.timeout(READ_TIMEOUT_MS) },
       );
       if (status !== "processing") {
-        return status;
+        return true;
       }
     } catch (error) {
       const { kind } = toApiError(error);
@@ -70,31 +72,37 @@ async function taskEnd(
       // Anything else says nothing about the task: ask again.
     }
   }
-  return "processing";
+  return false;
 }
 
-/** Whether the list shows how the task ended; a repeated failure may look the same. */
-function showsResult(
-  ended: TaskStatus,
-  before: PromptDocument,
-  now: PromptDocument | undefined,
+/** Reads the list until `document`'s state differs, or `reads` run out. */
+async function stateChanged(
+  queryClient: QueryClient,
+  toolId: string,
+  document: PromptDocument,
   reads: number,
-): boolean {
-  if (now === undefined) {
-    return true;
+): Promise<boolean> {
+  const list = promptDocumentQueries.list(toolId);
+  for (let read = 0; read < reads; read++) {
+    if (read > 0) {
+      await pause();
+    }
+    const rows = await Promise.race([
+      queryClient.fetchQuery({ ...list, staleTime: 0 }).catch(() => undefined),
+      pause(READ_TIMEOUT_MS),
+    ]);
+    const now = rows?.find((row) => row.document_id === document.document_id);
+    if (rows && stateOf(now) !== stateOf(document)) {
+      return true;
+    }
   }
-  const status = defaultIndexStatus(now)?.status;
-  if (ended === "completed") {
-    return status === "indexed";
-  }
-  return (
-    stateOf(now) !== stateOf(before) ||
-    (reads >= UNCHANGED_READS &&
-      (ended === "processing" || status === "failed"))
-  );
+  return false;
 }
 
-/** Follows an index task to its end, then refreshes what it may have changed. */
+/**
+ * Follows an index task to its end, then refreshes what it may have changed.
+ * Resolves when the row may settle; a late result is still picked up after.
+ */
 async function followIndexing(
   queryClient: QueryClient,
   toolId: string,
@@ -103,27 +111,34 @@ async function followIndexing(
 ): Promise<void> {
   // Read now: the user may have left the page by the time the task ends.
   const org = currentOrganizationId();
-  const documentId = document.document_id;
-  const list = promptDocumentQueries.list(toolId);
   const extract = promptDocumentKeys.content({
     toolId,
-    documentId,
+    documentId: document.document_id,
     view: "EXTRACT",
   });
-  const ended = await taskEnd(toolId, await start(), org);
+  const ended = await taskEnded(toolId, await start(), org);
   void queryClient.invalidateQueries({ queryKey: extract });
-  for (let reads = 1; reads <= RESULT_READS; reads++) {
-    if (reads > 1) {
-      await pause();
+  const status = defaultIndexStatus(document)?.status;
+  // Any result changes a document that has none, so its row waits for it.
+  if (ended && status !== "indexed" && status !== "failed") {
+    if (!(await stateChanged(queryClient, toolId, document, RESULT_READS))) {
+      notify({
+        kind: "warning",
+        title: `No index result for ${document.document_name} yet`,
+        description: "Reload the page to check again.",
+      });
     }
-    const rows = await Promise.race([
-      queryClient.fetchQuery({ ...list, staleTime: 0 }).catch(() => undefined),
-      pause(READ_TIMEOUT_MS),
-    ]);
-    const now = rows?.find((row) => row.document_id === documentId);
-    if (rows && showsResult(ended, document, now, reads)) {
-      return;
-    }
+    return;
+  }
+  if (!(await stateChanged(queryClient, toolId, document, UNCHANGED_READS))) {
+    void pause().then(() =>
+      stateChanged(
+        queryClient,
+        toolId,
+        document,
+        RESULT_READS - UNCHANGED_READS,
+      ),
+    );
   }
 }
 
