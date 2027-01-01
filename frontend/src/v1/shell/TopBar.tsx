@@ -31,7 +31,9 @@ export function TopBar({
   const { user, organization } = useSession();
   const identity = (
     <span className="ui:flex ui:h-10 ui:items-center ui:gap-2.5 ui:pl-2 ui:pr-2.5">
-      <ProductMark product={product.mark} className="ui:size-6.5" />
+      {product.mark && (
+        <ProductMark product={product.mark} className="ui:size-6.5" />
+      )}
       <span className="ui:text-body ui:font-semibold ui:text-sidebar-foreground">
         {product.name}
       </span>

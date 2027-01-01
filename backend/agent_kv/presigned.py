@@ -170,12 +170,10 @@ def url_refusal(url: str) -> str | None:
 def _filename(parsed) -> str:
     """The document's name, from the URL path.
 
-    `validated_upload` derives the extension from this, so a path with no
-    final segment lands on a name with no extension and is refused by the
-    extension gate -- which is the honest outcome: nothing in the request says
-    what kind of document it is.
+    A key with no usable extension gets one from the fetched bytes
+    (`execution_serializers.named_by_content`).
     """
-    return parsed.path.rsplit("/", 1)[-1] if parsed.path else "presigned-document"
+    return parsed.path.rsplit("/", 1)[-1] or "presigned-document"
 
 
 def fetch(url: str, *, batch_deadline: float | None = None) -> TemporaryUploadedFile:

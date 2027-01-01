@@ -5,6 +5,7 @@ import { createRailStore } from "@v1/stores/rail";
 import { renderV1 } from "@v1/test";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  API_HUB,
   DOCUMENT_STUDIO,
   type RailGroup,
   type UrlResolver,
@@ -15,6 +16,7 @@ import { Rail, railShortcutLabel } from "./Rail";
 const groups: readonly RailGroup[] = visibleGroups(DOCUMENT_STUDIO, {
   role: "admin",
   isAdmin: true,
+  isStaff: false,
   pluginDestinations: ["agentic-studio"],
 });
 
@@ -153,6 +155,23 @@ describe("Rail", () => {
       ).toBeInTheDocument();
       act(() => store.getState().toggle());
     }
+  });
+
+  it("marks only the most specific match active: Subscriptions, not API Hub's Home", () => {
+    const rail = visibleGroups(API_HUB, {
+      role: "user",
+      isAdmin: false,
+      isStaff: false,
+      pluginDestinations: ["hub-home", "hub-subscriptions"],
+    });
+    setup({ route: "/verticals/subscriptions", rail });
+    expect(screen.getByRole("link", { name: "Subscriptions" })).toHaveAttribute(
+      "aria-current",
+      "page",
+    );
+    expect(screen.getByRole("link", { name: "Home" })).not.toHaveAttribute(
+      "aria-current",
+    );
   });
 
   it("marks only the active destination with aria-current", () => {

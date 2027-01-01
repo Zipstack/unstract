@@ -19,6 +19,7 @@ export type SearchPageKey =
   | `UN${string}`
   | `LW${string}`
   | `PORT-${string}`
+  | `AH${string}`
   | `DEMO-${string}`;
 
 /**

@@ -2,12 +2,13 @@ import { screen, within } from "@testing-library/react";
 import { Button } from "@v1/components/ui/button";
 import { useRailStore } from "@v1/stores/rail";
 import { makeSession, mockMatchMedia, renderV1 } from "@v1/test";
+import { LayoutGrid } from "lucide-react";
 import { StrictMode, useState } from "react";
 import { Link } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { AppShell } from "./AppShell";
 import { ContextBar, TabBar } from "./bars";
-import { DOCUMENT_STUDIO, LLM_WHISPERER } from "./destinations";
+import { API_HUB, DOCUMENT_STUDIO, LLM_WHISPERER } from "./destinations";
 import { UnsupportedWidth } from "./UnsupportedWidth";
 
 const TABS = [
@@ -341,6 +342,16 @@ describe("AppShell", () => {
     expect(screen.getByRole("tablist", { name: "Views" })).toBeInTheDocument();
   });
 
+  it("draws a ContextBar's icon before its title, hidden from assistive tech", () => {
+    renderV1(<ContextBar title="Home" icon={LayoutGrid} />);
+    const bar = screen
+      .getByRole("heading", { level: 1, name: "Home" })
+      .closest('[data-slot="context-bar"]');
+    const icon = bar?.querySelector("svg");
+    expect(icon).toHaveAttribute("aria-hidden", "true");
+    expect(icon?.nextElementSibling?.tagName).toBe("H1");
+  });
+
   it("makes main the only scroll container", () => {
     const { container } = renderV1(
       <Shell>
@@ -515,6 +526,58 @@ describe("AppShell for LLMWhisperer", () => {
     for (const theme of ["light", "dark", "unstract"] as const) {
       const { container, unmount } = renderV1(<LlmWhispererShell />, {
         route: "/llm-whisperer/example-org/playground",
+        theme,
+      });
+      await expect(container, theme).toHaveNoA11yViolations({
+        rules: { region: { enabled: true } },
+      });
+      unmount();
+    }
+  });
+});
+
+describe("AppShell for API Hub", () => {
+  const HUB = ["hub-home", "hub-subscriptions", "hub-administration"] as const;
+
+  function ApiHubShell() {
+    return (
+      <AppShell
+        product={API_HUB}
+        resolveUrl={() => null}
+        pluginDestinations={HUB}
+      >
+        <ContextBar title="Home" icon={LayoutGrid} />
+        <p>Page content</p>
+      </AppShell>
+    );
+  }
+
+  const railLinks = () =>
+    within(screen.getByRole("navigation", { name: "Main" }))
+      .getAllByRole("link")
+      .map((link) => link.textContent);
+
+  it("shows a member Home and Subscriptions, with Home active on /verticals", () => {
+    renderV1(<ApiHubShell />, { route: "/verticals" });
+    expect(railLinks()).toEqual(["Home", "Subscriptions"]);
+    expect(screen.getByRole("link", { name: "Home" })).toHaveAttribute(
+      "aria-current",
+      "page",
+    );
+  });
+
+  it("adds Administration for staff", () => {
+    renderV1(<ApiHubShell />, {
+      route: "/verticals",
+      session: makeSession({ user: { isStaff: true } }),
+    });
+    expect(railLinks()).toEqual(["Home", "Subscriptions", "Administration"]);
+  });
+
+  it("has no accessibility violations in light, dark and unstract", async () => {
+    for (const theme of ["light", "dark", "unstract"] as const) {
+      const { container, unmount } = renderV1(<ApiHubShell />, {
+        route: "/verticals",
         theme,
       });
       await expect(container, theme).toHaveNoA11yViolations({

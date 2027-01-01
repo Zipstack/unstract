@@ -8,6 +8,25 @@
 
 import type { PageKey, RegistryEntry } from "./types";
 
+/** Its host page fills a `page.hub-*` slot. */
+function apiHubPage(
+  page: PageKey,
+  path: string,
+  registeredBy: string,
+): RegistryEntry {
+  return {
+    page,
+    v1Routes: [path],
+    replaces: [path],
+    access: "authenticated",
+    toV0: { [path]: path },
+    toV1: { [path]: path },
+    toggle: false,
+    distributions: ["cloud"],
+    registeredBy,
+  };
+}
+
 /** Every declared v1 page, live or not. */
 export const PAGES: readonly RegistryEntry[] = [
   {
@@ -72,6 +91,8 @@ export const PAGES: readonly RegistryEntry[] = [
     distributions: ["cloud"],
     registeredBy: "P9-T04",
   },
+  apiHubPage("AH02", "/verticals", "PA-T02"),
+  apiHubPage("AH07", "/verticals/subscriptions", "PA-T07"),
 ];
 
 /** The pages users get as v1 (D9): a page's go-live task adds its key here. */
@@ -86,10 +107,13 @@ export const REGISTERED_PAGES: readonly PageKey[] = [];
 export const DEMO_PAGES: readonly RegistryEntry[] = [
   {
     page: "DEMO-PAGE",
-    v1Routes: ["/:orgName/v1-demo"],
+    v1Routes: ["/:orgName/v1-demo", "/:orgName/v1-demo/profiles"],
     replaces: ["/:orgName/v0-demo"],
     access: "authenticated",
-    toV0: { "/:orgName/v1-demo": "/:orgName/v0-demo" },
+    toV0: {
+      "/:orgName/v1-demo": "/:orgName/v0-demo",
+      "/:orgName/v1-demo/profiles": "/:orgName/v0-demo",
+    },
     toV1: { "/:orgName/v0-demo": "/:orgName/v1-demo" },
     toggle: false,
     distributions: ["oss", "cloud", "onprem"],

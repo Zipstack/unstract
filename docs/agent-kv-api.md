@@ -151,6 +151,28 @@ A schema node is one of three shapes, decided structurally:
   | `multivalued` | no (default `false`) | Value is a comma-separated string, also when the model answers with a list (`["Moisture", "Ash"]` comes back as `"Moisture, Ash"`); each element is format-checked independently. |
   | `correct_from_custom_data` | no | Dotted path into `custom_data` holding this key's known value, e.g. `"batch_id"`. See §3b-1. Not allowed on a `multivalued` key or an array column. |
 
+  **`multivalued` and the comma-ambiguous formats.** Validation and
+  normalization disagree about what the elements of a multivalued value are,
+  and for `number`, `currency` and `date` the disagreement is the point.
+
+  * **Validation always splits on commas.** `validators.validate_format` does
+    `[e.strip() for e in value.split(",")]` and format-checks each element, for
+    every format.
+  * **Normalization does not, for the comma-ambiguous ones.**
+    `COMMA_AMBIGUOUS_FORMATS` is `{number, currency, date}`, and for those
+    `normalize_for_output` returns the raw value untouched rather than
+    tokenizing it, because a comma there is a thousands separator or part of
+    "Mon DD, YYYY". Splitting shredded them: `"$1,000, $2,000"` came out as
+    `"1, 0, 2, 0"`. Cross-page union does the same — comma-ambiguous formats are
+    unioned whole instead of CSV-joined, after a single `1,234.56` on one page
+    was corrupted to `1, 234.56` with no multivalue and no duplicate involved.
+
+  So `{"format": "currency", "multivalued": true}` is accepted, and its value
+  comes back as the raw string rather than a list of canonicalised amounts —
+  while validation meanwhile judged it as four elements. Use `multivalued` for
+  selection and text formats; for several amounts or dates, declare an array
+  (`_array`) with one row per value instead.
+
   A node mixing object values and scalar attributes is a **compile-time error**
   ("mixes object children and scalar attributes"), as is a leaf with unknown attribute
   keys or a missing `description`.
@@ -182,11 +204,18 @@ A schema node is one of three shapes, decided structurally:
   row on a non-identifying column loses data. `_dedup: false` turns the whole thing
   off and `_key` is then irrelevant.
 
-  `_dedup` (optional, default `true`) controls whether rows identical in **every**
-  extracted column are collapsed to one. Leave it on for documents where
-  layout-preserving OCR repeats a row once per replicate column — that is what it
-  exists for. Set it to `false` when your documents can genuinely contain two
-  identical rows:
+  `_dedup` (optional, default `true`) controls whether rows that match in **every**
+  extracted column are collapsed to one. **The match is not exact string equality:**
+  each cell's signature is `" ".join((value or "").split()).casefold()`, so
+  whitespace is collapsed and letter case ignored — `ACME Ltd` and `acme  ltd` are
+  one row. A schema keyed on a case-sensitive identifier loses rows here.
+  Rows where **nothing** was found are exempt and never collapsed: their signatures
+  are equal by construction rather than because the document repeated anything, so
+  collapsing them turned a column-name mismatch into a single blank row.
+
+  Leave it on for documents where layout-preserving OCR repeats a row once per
+  replicate column — that is what it exists for. Set it to `false` when your
+  documents can genuinely contain two identical rows:
 
   ```json
   "line_items": {
@@ -204,6 +233,11 @@ A schema node is one of three shapes, decided structurally:
   the extractor was built against; it is not the safer value for every document.
   Must be a JSON boolean: `"false"` as a string is rejected rather than silently
   read as true.
+
+  When rows were merged, the array's entry in the result's `keys[]` carries
+  `rows_merged`: how many rows were left out, whether by full match or by `_key`. It is
+  absent when none were. It does not say whether the document really repeated the row,
+  and it does not mark the result degraded or send it to review.
 
 ### Constraints (`_constraints`)
 
@@ -231,6 +265,38 @@ Enforced by `compile_schema` regardless of the byte-size cap below (`SchemaCaps`
 | Max description length | 500 |
 | Max constraints | 30 |
 
+**The description cap is not counted on the `description` you send.** `compile.py`
+checks `len(kspec.effective_description)`, and `kv_schema.py` builds that as:
+
+```python
+breadcrumb = " > ".join(path_parts)            # NOT the dotted `path`
+effective_description = f"{breadcrumb}: {node['description']}"
+```
+
+Note the separator: the breadcrumb joins the field names with `" > "`, **not** with
+the `.` used by `kspec.path`. So the overhead on your text is
+
+```text
+len(" > ".join(path_parts)) + 2        # the 2 is the ": "
+```
+
+which for a leaf at depth *d* is `sum(len(name)) + 3*(d - 1) + 2`. Reading the
+separator as a dot understates the overhead by 2 characters per level, which is
+enough to turn a submit you calculated as exactly at the limit into a 400:
+`vendor.name` with a 487-character `description` gives `vendor > name: …` = **502**,
+rejected, where the dotted reading predicts exactly 500 and passes.
+
+The budget therefore shrinks with nesting depth. A `description` of 480 characters
+compiles at the top level and is a 400 on `vendor.address.billing.contact.name`.
+
+**Array columns are the exception, and they are cheap.** `_walk_array` compiles each
+column with `[col_name]` as its *whole* path — row-local, as the column paths are
+everywhere else — so a column's breadcrumb is just its own name and the enclosing
+array's path contributes nothing. `line_items.tax.breakdown`'s `amount` column pays
+`len("amount") + 2`, the same as a top-level `amount` would, however deep the array
+sits. The cap is still enforced on them: `_enforce_leaf_caps` walks
+`_every_leaf(key_specs, array_specs)`, so scalars and array columns are both checked.
+
 These caps are hardcoded in the compiler (not env-configurable); what **is**
 env-configurable is the raw byte size of the whole `keys` document
 (`AGENT_KV_MAX_SCHEMA_BYTES`) and of `calculations`
@@ -241,10 +307,17 @@ billed**.
 
 ## 3. Submit — `POST /api/v1/agentic-extract/` (multipart)
 
-Copied verbatim from spec §7.1 and cross-checked field-by-field against
-`backend/agent_kv/execution_serializers.py::SubmitSerializer` — every row below matches
-the shipped serializer exactly; no drift found in the submit contract itself (see the
-notes after the table for two spec-vs-code nuances worth flagging).
+Derived from spec §7.1 and checked field-by-field against
+`backend/agent_kv/execution_serializers.py::SubmitSerializer`.
+
+This paragraph used to end "every row below matches the shipped serializer
+exactly; no drift found in the submit contract itself". That was not true when
+it was written and it is the reason it stopped being checked: three rows in the
+table below (`tags`, `custom_data`, `webhook_url`) described a contract the
+serializer did not have, and `timeout` and `page_start`/`page_end` contradicted
+notes further down this same document. A summary that certifies itself is
+exactly the one nobody re-reads — so this says what it was checked against and
+when, and claims nothing about what it will be true of later.
 
 The request is **extractor-scoped**: a per-extractor schema and its knobs live inside
 `extractors`, and only fields describing the request itself stay top level.
@@ -637,8 +710,9 @@ which fields are present** — it says which way the decision went:
 | begins `no match: ` | Your rules declined this job, and the text names the rule. |
 | `rules could not be evaluated; pushed anyway` | The gate itself failed and pushed the job rather than dropping it. `hitl_queue_class` may be absent. |
 | `review packet named: the push is unconditional` | You named a `hitl_packet_id` (§3i), so no rules were consulted. `hitl_queue_class` is **absent by design** — the packet id is the read-back coordinate. |
-| absent | No rules governed this job — you sent none and none were configured — or the push failed, which is in the server logs. |
-| anything else | The evaluator reported something this table does not cover. Treat it as "pushed" if `hitl_queue_class` is present and as unknown otherwise, rather than as a decline — the two prefixes above are the only decline signal. |
+| begins `no review record: ` | A push was due and failed, so no review copy exists. The text says why, and the job's log carries the same line. |
+| absent | No rules governed this job — you sent none and none were configured. |
+| anything else | The evaluator reported something this table does not cover. Treat it as "pushed" if `hitl_queue_class` is present and as unknown otherwise, rather than as a decline — `no match: ` is the only decline signal. |
 
 **`hitl_pushed`** says it directly: `true` once the job is in its review queue,
 `false` when the rules declined it or the push failed, and absent until a push
@@ -838,9 +912,11 @@ That decision is what keeps a batch from touching anything else — `input_ref`
 and `result_ref` stay the scalars the OSS↔cloud `executor_params` contract
 requires, and `run_id` stays the unit of billing attribution.
 
-Validation is still all-or-nothing and still free: a malformed request is a
-400 for the whole batch before anything is staged, slotted or billed, and a
-refusal names the upload it is about (`{"files": {"2": [...]}}`).
+A malformed **request** is a 400 for the whole batch before anything is staged,
+slotted or billed. A rejected **document** — wrong type, unreadable, empty, too
+large, over the page cap — is that document's `error` in the 202 instead, and the
+others still run. When every document is a rejected upload there is nothing to
+start, so that is a 400 too, keyed by upload (`{"files": {"0": "..."}}`).
 
 The 202 body:
 
@@ -944,6 +1020,9 @@ extension, size, content type read from the bytes (never from the server's
 `Content-Type`), and the page cap. A URL is a way of handing over a document,
 not a way around the rules about what may be in one.
 
+The URL's path does not have to end in a file extension. When it does not end in
+a supported one, the type is taken from the document's bytes.
+
 
 ### 3i. `hitl_packet_id` — review this document as part of a packet
 
@@ -982,10 +1061,12 @@ Four consequences:
 * **The packet is not checked against the packets that exist.** That lookup
   belongs to the review app, happens when the job finishes, and a packet can
   be created or closed in between. A packet this endpoint cannot route to is a
-  failed push recorded on the job (`hitl_pushed: false`), not a 400 on a
-  request that was well-formed when it arrived.
+  failed push recorded on the job (`hitl_pushed: false`, with the reason in
+  `hitl_push_decision` and in the job's log), not a 400 on a request that was
+  well-formed when it arrived.
 
-The job's result echoes `hitl_pushed` as usual. There is no `hitl_queue_class`
+The status document and the result echo `hitl_packet_id`, and `hitl_pushed` as
+usual. There is no `hitl_queue_class`
 for a packet push: the packet id *is* the read-back coordinate, and you
 already have it.
 
@@ -1135,8 +1216,8 @@ list for the extractor that actually ran
 Each stage entry always carries `status` (`running`|`done`) and, if reported,
 `seconds`; any additional flat scalar counters the executor reported for that stage
 (e.g. `keys_checked`, `flagged`, `fields_repulled`) ride alongside — nested/list
-counters, and any counter using the reserved keys `status`/`seconds`, are dropped by the
-internal stage-report endpoint rather than persisted (`backend/agent_kv/internal_views.py::_sanitize_counters`).
+counters, and any counter using the reserved keys `status`/`seconds`/`name`, are dropped
+by the internal stage-report endpoint rather than persisted (`backend/agent_kv/internal_views.py::_sanitize_counters`).
 
 `adapters` echoes the platform adapter ids this job was dispatched with, by role
 — the ones the submit named and the gate validated (§3a). It is reported because
@@ -1244,8 +1325,11 @@ Re-readable until `expires_at` (D11), plus explicit `DELETE`.
   `files_purged` marker, not off a blank ref — `DELETE` deliberately keeps a ref
   whose object delete failed so TTL cleanup can retry it, so a surviving ref is
   not evidence that the data is still yours to read ([§7](#7-delete--delete-apiv1agentic-extractjob_id)).
-- **`COMPLETED`**: `200` with the engine's full result object, unchanged (record,
-  normalized_record, per-field audit trail, `qa_passed`, `challenge_passed`,
+- **`COMPLETED`**: `200` with the engine's full result object, unchanged. **The
+  fields differ per extractor** — the list that follows is `kv`'s; `table` returns
+  `tables`, `headers`, `row_count`, `page_count`, `table_pages`, `detected` and
+  `reason` instead, and both shapes are set out under the examples below. For `kv`:
+  (record, normalized_record, per-field audit trail, `qa_passed`, `challenge_passed`,
   `consistency_violations`, `cost_summary`, `timing`, plus the advisory markers that
   qualify `qa_passed`/`challenge_passed` — spec §4; this repo does not re-validate or
   rewrite that payload, it stores and replays exactly what the executor's finalize
@@ -1772,8 +1856,9 @@ under `extractors.table`:
 Lines of a page that say exactly the same are normally returned as separate rows.
 Some can still come back as one:
 
-* lines with other text between them, such as a note, a subtotal or a heading. The
-  second one may be a payment slip or a summary that prints the row again;
+* lines with other text between them, such as a note, a subtotal or a heading, when
+  all or most of the rows on one side of that text are repeats of rows on the other.
+  They may be a payment slip or a summary that prints the rows again;
 * lines that follow each other in a table with subtables;
 * lines on either side of a page break;
 * lines that say part of what another line of the page says. Lines with the same row
@@ -1800,6 +1885,14 @@ check:
   from other sheets.
 * `header_mapping` is a message. It appears when `enable_header_mapping` is on and the
   mapping could not be produced.
+
+Two further keys are **conditional**, and a client building a strict response
+model needs them: `sheet_headers` (`{sheet_name: [headers]}`) is emitted when a
+multi-sheet workbook's detection produced per-sheet results, and
+`code_execution` (`{success, output_path, rows_written, error}`) when code
+execution ran. Both come from the engine's own `to_dict`, which omits them
+rather than sending an empty value — so treat absence as "not applicable", not
+as missing data.
 
 **`detected` / `reason` — why an empty result is empty.** A run that finds nothing is
 a *successful* run, and it bills: the detection agents have already been paid for by
@@ -2138,9 +2231,13 @@ own module docstring says so:
   `ide_callback` slot at all — not done here, because it is a queue change.
 - **Terminal notifications retry; the one follow-up does not.** This changed
   when the backend took ownership of the terminal POST. `agent_kv_finalized`
-  and `agent_kv_cancelled` are queued tasks with `autoretry_for=(Exception,)`
-  and `max_retries=3` (backoff, jitter): `_deliver_terminal_webhook` RAISES on
-  a connection failure or a non-2xx, so the delivery is retried. A URL the
+  and `agent_kv_cancelled` are queued tasks: on a connection failure or a
+  non-2xx, `_deliver_terminal_webhook` queues the task again with a delay. The
+  URL is called **at most 4 times**, about 30, 60 and 120 seconds apart, each
+  wait up to half as long again. A retry that cannot be
+  queued is queued again twice, a few seconds apart, without another call. If
+  the queue is still down, the task is redelivered and that call repeats: an
+  extra call is better than a lost notification. A URL the
   SSRF guard refuses permanently is the exception — retrying cannot change a
   property of the URL, so it is logged at ERROR and the message acknowledged.
 
@@ -2267,11 +2364,29 @@ backend also cannot delete a key that has one.
   no line can land on a purged job.
 - **Result retention**: `AGENT_KV_RESULT_TTL_DAYS` (default **7** days, D10's
   engineering default) — results are re-readable until then, then swept by the
-  internal `ttl-cleanup` endpoint ([§6](#11-deploy-checklist)), which blanks
+  internal `ttl-cleanup` endpoint ([§11](#11-deploy-checklist)), which blanks
   `result_ref` (and `input_ref` too, covering the cancelled-job case above, or
   defensively for any input that somehow outlives completion). The job row itself is
   never deleted (audit trail persists past TTL, only the object-store payloads are
   dropped).
+- **The OCR document cache has its own TTL and its own sweep.**
+  `AGENT_KV_CACHE_TTL_DAYS` defaults to `AGENT_KV_RESULT_TTL_DAYS`, so moving
+  the result TTL moves the cache with it unless an operator sets both. It needs
+  a separate sweep rather than riding the one below: cache entries are
+  CONTENT-addressed (`{prefix}/{org}/cache/{doc_sha256}-…`) with no job row to
+  hang off, so neither `delete_job_files` nor the row-driven cleanup can reach
+  them. An object-store lifecycle rule cannot do it either — `org_id` sits
+  ABOVE `cache/` in the path and S3/MinIO lifecycle prefixes are literal with
+  no wildcard, so there is no single prefix that matches every org's cache.
+  **Worth knowing for a retention question, and state it carefully:** this is
+  a cleanup THRESHOLD, not a deletion deadline. Passing the TTL makes an entry
+  *eligible*; it goes when a tick happens to examine it. The sweep is capped at
+  a number of objects EXAMINED per call (not deleted) and works through a
+  rotating offset, and a per-object delete failure is tolerated rather than
+  retried — so a large cache, or a bucket refusing deletes, leaves extracted
+  text in place past the TTL with no upper bound this document can state. A
+  document's extracted text can therefore outlive the job that produced it by
+  longer than this number. Do not quote it to a customer as a maximum.
 - **TTL cleanup marks every row it processes `files_purged`**, on the same terms as
   `DELETE` ([§7](#7-delete--delete-apiv1agentic-extractjob_id)): before the deletes are
   attempted, and whether or not they succeed. The sweep *is* a purge, so it owes
@@ -2352,7 +2467,7 @@ On `noop: true`, the executor **must**:
 Step 2 is not optional. `FinalizeView`'s terminal-state guard (spec §5.4) correctly
 no-ops the status write for an already-terminal job — but its concurrency-slot
 release (`AgentKVConcurrencyLimiter.release`) lives in a `finally`, unconditional on
-whether the guard actually won ([§6](#9-retention-and-ttl) covers the input-deletion
+whether the guard actually won ([§9](#9-retention-and-ttl) covers the input-deletion
 side of this same guard). An executor that treats `noop: true` as "nothing left to do
 here" and skips the finalize call entirely leaks that job's concurrency slot for the
 rest of the limiter's TTL (6 hours) instead of releasing it immediately. This is the
@@ -2366,7 +2481,7 @@ beyond `docker compose up`:
 
 1. **Cloud plugin**: install/enable the `agent_kv` backend capability plugin
    (probed via `plugins.get_plugin("agent_kv")`) — without it, submit always 501s
-   ([§6](#10-when-the-engine-is-unavailable-501-behavior)). This repo ships gated
+   ([§10](#10-when-the-engine-is-unavailable-501-behavior)). This repo ships gated
    dark by design; nothing to do for an OSS-only deployment except accept the 501.
    The marker the probe keys off is the mere presence of
    `backend/plugins/agent_kv/__init__.py` — a cloud image ships it (via the
@@ -2378,9 +2493,35 @@ beyond `docker compose up`:
    **`agentic_kv`** (`EXTRACTOR_ROUTES`, `backend/agent_kv/constants.py`). So this
    API uses two queues — **`celery_executor_agentic_table`** and
    **`celery_executor_agentic_kv`** — and every fleet must drain both:
-   `workers/run-worker.sh`'s executor default list, `docker/docker-compose.yaml`,
-   `tests/compose/docker-compose.test.yaml`, and
-   `workerPgExecutor.env.WORKER_PG_QUEUE_CONSUMER_QUEUE` in the cloud chart.
+   `workers/run-worker.sh`'s executor default list,
+   `docker/docker-compose.yaml` and
+   `tests/compose/docker-compose.test.yaml`.
+
+   > **In the cloud chart the two queues are on DIFFERENT POOLS, and putting
+   > them back together costs money.** `workerPgExecutor` drains
+   > `celery_executor_agentic_table` and six siblings; it does **not** drain
+   > `celery_executor_agentic_kv`, and the chart says so where the queue list
+   > is set: *"celery_executor_agentic_kv is DELIBERATELY absent: it moved to
+   > workerPgAgentKv, which is the same WORKER_TYPE on its own pool so it can
+   > carry MAX_ATTEMPTS=1."*
+   >
+   > That is the whole point of the carve-out. `workerPgAgentKv` sets
+   > `WORKER_PG_QUEUE_CONSUMER_MAX_ATTEMPTS: "1"` — at-most-once for `kv`, so a
+   > hard-killed attempt is not redelivered and the OCR plus LLM spend is paid
+   > once. Adding the queue back to `workerPgExecutor` puts `kv` on its
+   > siblings' redelivery posture and re-opens exactly that duplicate spend;
+   > `unittests/validate-agent-kv-attempts.yaml` refuses the change, so this is
+   > a failed `helm upgrade` rather than a silent regression — but do not go
+   > looking for the queue in `workerPgExecutor` and "fix" its absence.
+   >
+   > An earlier revision of this item told an operator to ensure
+   > `workerPgExecutor.env.WORKER_PG_QUEUE_CONSUMER_QUEUE` carried both. It was
+   > written before the pool split and was wrong in the expensive direction.
+   > On-prem, the pool is reached through the fleet switch rather than named
+   > directly — `sample.on-prem.values.yaml` documents the two knobs.
+   >
+   > The OSS wiring test reads the compose files and `run-worker.sh`, not this
+   > chart, so it cannot catch a chart-side mistake here.
 
    > **Both queues are required now. Do not remove either.** An earlier revision of
    > this checklist said the opposite — "do not add `celery_executor_agentic_kv`" —
@@ -2400,10 +2541,22 @@ beyond `docker compose up`:
 
    Note the knob name too: since Celery was removed (UN-4078) the deployed fleet is
    the PostgreSQL queue consumer, so the setting that matters is
-   **`WORKER_PG_QUEUE_CONSUMER_QUEUE`**, not `CELERY_QUEUES_EXECUTOR`. Both fleets
-   also carry `additionalConfigs: [..., agentKv]`
-   (`charts/unstract-platform/values.yaml`, cloud repo) so the executor pods get the
-   `AGENT_KV_*` LLM/LLMWhisperer env alongside the queue wiring.
+   **`WORKER_PG_QUEUE_CONSUMER_QUEUE`**, not `CELERY_QUEUES_EXECUTOR`.
+
+   Both pools carry `additionalConfigs: [..., agentKv]`
+   (`charts/unstract-platform/values.yaml`, cloud repo) — but **not for LLM or
+   OCR credentials.** An earlier revision of this line said the group exists so
+   the pods get "the `AGENT_KV_*` LLM/LLMWhisperer env"; those six variables
+   (`AGENT_KV_LLM_PROVIDER`, `AGENT_KV_LITE_MODEL`, `AGENT_KV_ADVANCED_MODEL`,
+   `AGENT_KV_LLM_API_KEY`, `AGENT_KV_LLMWHISPERER_API_KEY`,
+   `AGENT_KV_LLMWHISPERER_BASE_URL`) were **deleted** with the adapter
+   migration, are read on neither path, and `agentKv` has no External Secrets
+   group any more. Credentials now come from the caller's own platform adapters
+   ([§3a](#3a-adapters--you-supply-the-models-and-the-ocr-credentials)). The
+   group is still mounted because the deployment refuses an `additionalConfigs`
+   name with no matching group, and because what remains in it is non-secret
+   configuration with code defaults — which is also why enabling it is now a
+   one-line values change (item 5).
 3. **Callback queue**: the `ide_callback` worker must consume `agent_kv_callback`
    alongside its own `ide_callback` queue, or jobs dispatch but never finalize. This is
    already the hardcoded default in both `workers/run-worker-docker.sh` and
@@ -2514,7 +2667,7 @@ beyond `docker compose up`:
    ttl-cleanup additionally needs `storage` for `AGENT_KV_FILE_STORAGE_CREDENTIALS`
    (see item 6 below) — both already on the `backend` deployment's config list.
 5. **Env vars**: every `AGENT_KV_*` setting plus `AGENT_KV_FILE_STORAGE_CREDENTIALS` —
-   see [§6](#12-environment-reference) and `docker/sample.env`.
+   see [§12](#12-environment-reference) and `docker/sample.env`.
 
    > **NO EXECUTOR-SIDE CREDENTIAL EXISTS ANY MORE, on either extractor.** Both
    > the `table` and the `kv` path resolve the caller's own platform adapters
@@ -2869,12 +3022,17 @@ beyond `docker compose up`:
 
 ## 12. Environment reference
 
-All `AGENT_KV_*` settings (`backend/backend/settings/base.py`), each `os.environ.get`
-with the default shown:
+Every `AGENT_KV_*` setting in `backend/backend/settings/base.py`, with the
+default shown. If you add a setting, add its row here in the same change.
+
+Most are a bare `os.environ.get`; `AGENT_KV_PATH_PREFIX` and
+`AGENT_KV_STORAGE_DIR_PREFIX` are normalised or validated on the way in, and
+`AGENT_KV_CACHE_TTL_DAYS` is **derived from another setting** rather than
+having a constant default.
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `AGENT_KV_PATH_PREFIX` | `api/v1/agentic-extract` | Public URL prefix, under the platform API prefix (whitelisted past tenant middleware). Pinned in an existing `.env`, it wins over this default — see §11. |
+| `AGENT_KV_PATH_PREFIX` | `{PATH_PREFIX}/agentic-extract` → `api/v1/agentic-extract` | Public URL prefix, under the platform API prefix (whitelisted past tenant middleware). The default is **derived from `PATH_PREFIX`**, not the literal string: it is `f"{PATH_PREFIX}/agentic-extract"`, and `PATH_PREFIX` itself defaults to `api/v1`, so a deployment that moves `PATH_PREFIX` moves this with it. Passed through `validate_agent_kv_path_prefix` against `PATH_PREFIX` and `API_DEPLOYMENT_PATH_PREFIX`. Pinned in an existing `.env`, it wins over this default — see §11. |
 | `AGENT_KV_MAX_FILE_SIZE_MB` | `50` | Submit-time file size cap. |
 | `AGENT_KV_ABANDONED_SLOT_GRACE_SECONDS` | `3600` | How long after CANCELLATION a cancelled job's executor is presumed dead, so the sweep's phase 3 may release the concurrency slot it still holds. Must stay **below** `rate_limiter.SLOT_TTL_SECONDS` (6 h) or the window is empty and the phase silently releases nothing. |
 | `AGENT_KV_MAX_PAGES` | `100` | Pre-OCR cap on the pages of the DOCUMENT for PDFs — checked against `pages_total`, **not** against the `page_start`/`page_end` range (§6.1), because the whole file is OCR'd and billed whatever the range. The cloud worker refuses on the same quantity. Excel has no pre-OCR page concept, so it takes the engine's post-OCR virtual-page cap instead; images are not accepted. |
@@ -2885,6 +3043,8 @@ with the default shown:
 | `AGENT_KV_MAX_HITL_RULES_BYTES` | `20000` | Byte cap on the submit `hitl_rules` object. Stored on the job row for the life of the job, and the decision text derived from it is stored and echoed too. |
 | `AGENT_KV_MAX_SCHEMA_BYTES` | `262144` | Byte cap on the raw `keys` JSON document (256 KiB). |
 | `AGENT_KV_RESULT_TTL_DAYS` | `7` | Result retention window (and a cancelled job's input, which rides the same TTL — a completed/failed job's input is deleted immediately at finalize instead), stamped at submit time (see [§6](#9-retention-and-ttl)). |
+| `AGENT_KV_CACHE_TTL_DAYS` | `AGENT_KV_RESULT_TTL_DAYS` (`7`) | Age at which OCR document-cache entries (`{prefix}/{org}/cache/…`) are swept. Defaults to the result TTL. This is a cleanup threshold, not a deletion deadline: the sweep runs separately and in batches (see [§9](#9-retention-and-ttl)). |
+| `AGENT_KV_WEBHOOK_INSECURE_ALLOW_HTTP_PRIVATE` | `false` | Test/dev only. Waives the https-and-public-host rule on `webhook_url` at submit and at delivery (one switch, honoured on both sides), and when a key's notification is saved. Leave unset in production. |
 | `AGENT_KV_MAX_TIMEOUT_SECONDS` | `300` | Upper bound on the submit `timeout` (synchronous-wait) field. |
 | `AGENT_KV_CONCURRENT_LIMIT` | `5` | **Default** ceiling on an organization's concurrently-extracting jobs (own Redis namespace); an `AgentKVOrganizationRateLimit` row overrides it per organization. Counted per extractor RUN, not per request, so a job naming both extractors (§3f) takes two — but not at the same moment: only the OCR leader is slotted at submit, and a follower takes its slot when its leader's OCR finishes and it is dispatched, so it holds none while it waits. A follower that still cannot get one when its turn comes is retried on the next release or sweep tick, and is failed on the same `AGENT_KV_MAX_QUEUE_WAIT_SECONDS` budget as a queued job. Exceeding it **queues** rather than refusing — see [`AGENT_KV_RATE_LIMITING.md`](AGENT_KV_RATE_LIMITING.md) for the operator commands. Fails **closed** (429 `limiter_unavailable`) when Redis is unreachable, since a job accepted then could not be promoted either — see `AGENT_KV_LIMITER_FAIL_OPEN`. |
 | `AGENT_KV_GLOBAL_CONCURRENT_LIMIT` | `0` *(disabled)* | Platform-wide ceiling across every organization, enforced in the same atomic script as the per-org one. `0` disables it, and is the default because no deployment has ever set the per-org sibling — the chart derives the real figure from the worker pool that serves the jobs. A guard against oversubscribing that pool, not a measured capacity. Exceeding it queues, and an unreachable Redis fails **closed**, exactly as above. |
@@ -2942,8 +3102,8 @@ full concurrency ceiling:
 | Over `AGENT_KV_KEY_RATE_LIMIT_PER_MINUTE` | `key_rate_limit_exceeded` |
 | Limiter backend unreachable | `limiter_unavailable` |
 | Queue at the organisation's derived depth bound | `queue_full` |
-| At the org ceiling, queueing disabled or several extractors named | `org_concurrency_limit_exceeded` |
-| At the platform ceiling, queueing disabled or several extractors named | `platform_concurrency_limit_exceeded` |
+| At the org ceiling, queueing disabled | `org_concurrency_limit_exceeded` |
+| At the platform ceiling, queueing disabled | `platform_concurrency_limit_exceeded` |
 
 The body **shape** is unchanged. A client matching the literal string
 `"error"`, or matching on `detail` text, needs updating; one branching on the
